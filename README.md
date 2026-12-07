@@ -2,7 +2,7 @@
 
 **MEB etkileşimli tahtaları ve Pardus ETAP 23 için dokunmatik, çevrimdışı çalışan PDF ders ve sunum uygulaması.**
 
-- **Sürüm:** 1.3.0
+- **Sürüm:** 1.3.1
 - **Lisans:** [GNU AGPL-3.0-or-later](LICENSE) — özgür / açık kaynak yazılım
 - **Geliştirici:** Mahmut HAFIZOĞLU — <https://www.hafizoglu.net>
 - **Kaynak kodu (GitHub):** <https://github.com/hafizoglunet/TahtaPDF>
@@ -50,14 +50,14 @@ Etkileşimli tahtalarda PDF ders kitabı, soru bankası ve sunumlarla ders işle
 
 ## Kurulum (Pardus ETAP 23)
 
-1. `tahtapdf_1.3.0_amd64.deb` dosyasını [proje sayfasından](https://www.hafizoglu.net/tahtapdf-pardus-etap-akilli-tahta-pdf-uygulamasi/) veya GitHub **Releases** bölümünden indirin.
+1. `tahtapdf_1.3.1_amd64.deb` dosyasını [proje sayfasından](https://www.hafizoglu.net/tahtapdf-pardus-etap-akilli-tahta-pdf-uygulamasi/) veya GitHub **Releases** bölümünden indirin.
 2. İsteğe bağlı bütünlük kontrolü (yayın sayfasındaki `SHA256SUMS.txt` ile karşılaştırın):
    ```bash
-   sha256sum tahtapdf_1.3.0_amd64.deb
+   sha256sum tahtapdf_1.3.1_amd64.deb
    ```
 3. Dosyaya çift tıklayıp **Pardus Paket Kurucu** ile kurun veya uçbirimden:
    ```bash
-   sudo dpkg -i tahtapdf_1.3.0_amd64.deb
+   sudo dpkg -i tahtapdf_1.3.1_amd64.deb
    ```
 4. Masaüstündeki **TahtaPDF** kısayolundan veya uygulama menüsünden açın. Komut satırından: `tahtapdf dosya.pdf`
 
@@ -81,7 +81,7 @@ python packaging/build_deb.py --fetch-vendor      # PyMuPDF (Linux x86_64 / cp31
 python packaging/fetch_pyqt5_linux.py             # PyQt5 + Qt5 + Debian 12 XCB kütüphaneleri -> vendor_pyqt5_linux/
 python packaging/fetch_ocr_vendor.py              # Debian 12 Tesseract + tessdata_fast -> vendor_ocr_linux/, tessdata/
 python packaging/collect_licenses.py              # Üçüncü taraf lisans dosyaları ve envanter -> licenses/
-python packaging/build_deb.py                     # dist/tahtapdf_1.3.0_amd64.deb
+python packaging/build_deb.py                     # dist/tahtapdf_1.3.1_amd64.deb
 python tests/verify_deb.py                        # paket yapısı, lisans dosyaları ve bağımlılık doğrulaması
 python packaging/make_release.py                  # dist/yayin/: .deb + kaynak arşivi + SHA256SUMS + tahtapdf.json
 ```

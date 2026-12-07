@@ -34,7 +34,7 @@ from core import APP_AUTHOR, APP_REPO_URL, APP_VERSION, APP_WEBSITE  # noqa: E40
 
 PKG = "tahtapdf"
 INSTALL = "/opt/tahtapdf"
-DEFAULT_VERSION = "1.3.0"
+DEFAULT_VERSION = "1.3.1"
 VERSION = (APP_VERSION or DEFAULT_VERSION).split("-")[0]
 TEXT_SUFFIXES = (".py", ".md", ".txt", ".desktop", ".svg", ".sh", ".cfg", ".json")
 
@@ -483,11 +483,12 @@ def build() -> str:
             },
         },
         "changelog": [
+            "v1.3.1: 2 Sayfa Yan Yana (Çift Sayfa / Kitap Görünümü) ve İlk Sayfa Tek Kapak (1 | 2-3) eşleme desteği eklendi",
             "İnternetsiz Pardus ETAP 23 (GNOME) tahtalar için dış bağımlılık istemeyen %100 çevrimdışı .deb kurulum yapısı",
             "4K ve Full HD %125-%150 ekran ölçeklerinde çakışmayan 3 kademeli duyarlı üst şerit",
             "Açık sayfayı kesmeden yanına otomatik sığdıran, daraltılıp genişletilebilir Sayfalar menüsü ve hızlı önizleme önbelleği",
             "Sayfaya resim olarak basılmış karekodları (QR) ve web bağlantılarını dokunarak tarayıcıda açma",
-            "v1.3.0: EPUB, DjVu, JPEG, PNG, GIF, TIFF, WebP, CBZ, CBR çoklu biçim desteği ve _Cozumlu.pdf kaydı",
+            "EPUB, DjVu, JPEG, PNG, GIF, TIFF, WebP, CBZ, CBR çoklu biçim desteği ve çevrimdışı Türkçe OCR",
         ],
     }
     with open(os.path.join(ver_dir, "tahtapdf.json"), "w", encoding="utf-8", newline="\n") as jfh:

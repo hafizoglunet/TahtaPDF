@@ -19,8 +19,10 @@ from PyQt5.QtWidgets import QApplication
 app = QApplication(sys.argv)
 from PyQt5.QtCore import QSettings as _InitQS
 _init_qs = _InitQS("Hafizoglu", "TahtaPDF")
-_init_qs.remove("drawer_width")
+for _init_k in ("drawer_width", "view/two_page", "view/cover_page"):
+    _init_qs.remove(_init_k)
 _init_qs.sync()
+del _init_qs
 from ui.theme import APP_STYLESHEET
 from ui.main_window import MainWindow
 
@@ -595,7 +597,7 @@ from ui.canvas_view import CanvasView
 from ui.main_window import MainWindow
 from PyQt5.QtCore import QPoint as _QPoint
 
-assert APP_VERSION == "1.3.0" and "v1.3.0" in w.windowTitle(), (APP_VERSION, w.windowTitle())
+assert APP_VERSION == "1.3.1" and "v1.3.1" in w.windowTitle(), (APP_VERSION, w.windowTitle())
 _qs = QSettings("Hafizoglu", "TahtaPDF")
 for _k in ("eraser/size", "view/warm_paper", "recent/items"):
     _qs.remove(_k)
@@ -929,7 +931,7 @@ w2.engine.close(); w2.close()
 _dlgs.UPDATE_FETCH = lambda: {"version": "1.4.0", "url": "https://www.hafizoglu.net"}
 dlg = AboutDialog(w); dlg.update_btn.click(); QTest.qWait(400)
 assert "Yeni sürüm var: v1.4.0" in dlg.update_lbl.text() and dlg.update_btn.isEnabled()
-_dlgs.UPDATE_FETCH = lambda: {"version": "1.3.0"}
+_dlgs.UPDATE_FETCH = lambda: {"version": "1.3.1"}
 dlg.update_btn.click(); QTest.qWait(400); assert "güncel" in dlg.update_lbl.text()
 
 
@@ -942,7 +944,7 @@ dlg.update_btn.click(); QTest.qWait(400)
 assert "kontrol edilemedi" in dlg.update_lbl.text() and dlg.update_btn.isEnabled()
 _dlgs.UPDATE_FETCH = None
 dlg.close()
-assert "v1.3.0" in " ".join(l.text() for l in AboutDialog(w).findChildren(QLabel))
+assert "v1.3.1" in " ".join(l.text() for l in AboutDialog(w).findChildren(QLabel))
 for _k in ("eraser/size", "view/warm_paper", "recent/items"):
     _qs.remove(_k)
 print("V1.1.0 TESTLERI OK")
@@ -2360,14 +2362,11 @@ for _rw2, _rh2 in ((1920, 1080), (1536, 864), (1280, 720), (960, 540)):
 w.resize(1920, 1080)
 w.set_two_page(False, persist=True)
 w.set_cover_page(False, persist=True)
-_qs_clean = QSettings("Hafizoglu", "TahtaPDF")
-_qs_clean.remove("view/two_page")
-_qs_clean.remove("view/cover_page")
-_qs_clean.sync()
-print("2 SAYFA YAN YANA, KAPAK ESLESMESI VE SLIDING WINDOW CACHE TESTLERI OK")
-
 w.ink.clear(); w.engine._structural_dirty = False
-_qs.remove("focus/action_mode")
+for _end_k in ("focus/action_mode", "view/two_page", "view/cover_page"):
+    _qs.remove(_end_k)
+_qs.sync()
+print("2 SAYFA YAN YANA, KAPAK ESLESMESI VE SLIDING WINDOW CACHE TESTLERI OK")
 print("V1.3.0 HIBRIT OCR & AKILLI METIN YAMASI TESTLERI OK")
 
 print("SMOKE OK; saved pages:", fitz.open(tmp).page_count)

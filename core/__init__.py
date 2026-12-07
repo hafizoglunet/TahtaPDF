@@ -4,7 +4,7 @@
 """TahtaPDF çekirdek PDF ve çizim motoru paketi."""
 
 APP_NAME = "TahtaPDF"
-APP_VERSION = "1.3.0"
+APP_VERSION = "1.3.1"
 APP_AUTHOR = "Mahmut HAFIZOĞLU"
 APP_WEBSITE = "www.hafizoglu.net"
 APP_COPYRIGHT = "Copyright (C) 2026 Mahmut HAFIZOĞLU"

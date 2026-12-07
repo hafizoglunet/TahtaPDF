@@ -1,4 +1,4 @@
-# TahtaPDF v1.3.0 — Üçüncü Taraf Bileşenler ve Lisans Bildirimleri
+# TahtaPDF v1.3.1 — Üçüncü Taraf Bileşenler ve Lisans Bildirimleri
 
 TahtaPDF'in kendi kaynak kodu **GNU Affero Genel Kamu Lisansı sürüm 3 veya (tercihinize göre) sonraki herhangi bir sürümü (`AGPL-3.0-or-later`)** ile lisanslanmıştır. Tam metin: [`LICENSE`](LICENSE).
 

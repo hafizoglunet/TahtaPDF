@@ -1,4 +1,4 @@
-# TahtaPDF v1.3.0 — Test, Kalite ve Güvenlik Kontrol Raporu
+# TahtaPDF v1.3.1 — Test, Kalite ve Güvenlik Kontrol Raporu
 
 Bu belge, *Yazılım Lisanslama Rehberi* kapsamındaki geliştirici kontrollerini (otomatik test sonuçları, hedef Pardus ortamı test kaydı, bağımlılık güncelliği/güvenlik değerlendirmesi ve bilinen sınırlamalar) kayıt altına alır.
 
@@ -8,7 +8,7 @@ Bu belge, *Yazılım Lisanslama Rehberi* kapsamındaki geliştirici kontrollerin
 
 - **Tarih:** 2026-12-07
 - **Geliştirme / Doğrulama Ortamı:** Windows 10/11 (`amd64`), CPython `3.11.9`, `PyQt5 5.15.11` (`Qt 5.15.2`), `PyMuPDF 2.2`
-- **Üretilen Hedef Paket:** `tahtapdf_1.3.0_amd64.deb` (Hedef: Pardus ETAP 23 / Pardus 23.x / Debian 12 `bookworm` `amd64`)
+- **Üretilen Hedef Paket:** `tahtapdf_1.3.1_amd64.deb` (Hedef: Pardus ETAP 23 / Pardus 23.x / Debian 12 `bookworm` `amd64`)
 
 | Test Betiği | Kapsam | Sonuç |
 | :--- | :--- | :---: |
@@ -23,11 +23,11 @@ Bu belge, *Yazılım Lisanslama Rehberi* kapsamındaki geliştirici kontrollerin
 
 Önceki sürümler (`v1.1` – `v1.2` – `v1.3` ön sürümleri) Pardus ETAP 23 (`etapadmin@etap`, Debian 12 Bookworm GNOME `amd64`) etkileşimli tahta üzerinde test edilmiş; bu saha geri bildirimleri doğrultusunda `python3-pyqt5` dış bağımlılığı kaldırılarak gömülü `vendor_qt` + `xcb_libs` yapısına geçilmiş, `QSplitter` yan menü ve çevrimdışı Tesseract OCR eklenmiştir.
 
-`tahtapdf_1.3.0_amd64.deb` nihai yayın paketinin hedef Pardus ETAP 23 tahtası üzerindeki kurulum ve işlev kontrol tablosu:
+`tahtapdf_1.3.1_amd64.deb` nihai yayın paketinin hedef Pardus ETAP 23 tahtası üzerindeki kurulum ve işlev kontrol tablosu:
 
 | Kontrol Adımı | Komut / İşlem | Beklenen Sonuç | Saha Kaydı |
 | :--- | :--- | :--- | :--- |
-| 1. Çevrimdışı Kurulum | İnternet kapalıyken `sudo dpkg -i tahtapdf_1.3.0_amd64.deb` veya Pardus Paket Kurucu ile çift tıklama | Ek paket aramadan tek seferde kurulum (`0` hata) | `[ ] Doğrulandı` |
+| 1. Çevrimdışı Kurulum | İnternet kapalıyken `sudo dpkg -i tahtapdf_1.3.1_amd64.deb` veya Pardus Paket Kurucu ile çift tıklama | Ek paket aramadan tek seferde kurulum (`0` hata) | `[ ] Doğrulandı` |
 | 2. Masaüstü Kısayolu | `~/Masaüstü/tahtapdf.desktop` çift tıklama | Güvenilmeyen başlatıcı uyarısı vermeden açılış | `[ ] Doğrulandı` |
 | 3. PDF ve Çoklu Biçim Açma | Çok sayfalı PDF, `.epub`, `.webp` ve `.cbz` açma; yan menüyü son sayfaya kaydırma | Tüm küçük resimlerin yüklenmesi, RAM tavanının korunması | `[ ] Doğrulandı` |
 | 4. Çizim, Perde ve Kayıt | Kalem, fosforlu, silgi, sınıf perdesi ve `<Dosya>_Cozumlu.pdf` kaydetme | Özgün dosyaya dokunmadan çözümlü PDF kaydı | `[ ] Doğrulandı` |

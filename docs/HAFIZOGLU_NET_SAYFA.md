@@ -10,12 +10,12 @@ Aşağıdaki metin WordPress (veya benzeri) sayfa düzenleyicisine doğrudan yap
 
 TahtaPDF; MEB etkileşimli tahtaları ve Pardus ETAP 23 için geliştirilmiş, dokunmatik kullanıma göre tasarlanmış, **internetsiz kurulabilen** özgür bir PDF ders ve sunum uygulamasıdır. PDF ders kitabı ve soru bankalarını hızlıca açar; kalem, fosforlu kalem, silgi, sınıf perdesi, soru odaklama, çevrimdışı Türkçe OCR ve karekod okuma araçları sunar.
 
-### İndir — Sürüm 1.3.0
+### İndir — Sürüm 1.3.1
 
 | Dosya | Açıklama |
 | :--- | :--- |
-| `tahtapdf_1.3.0_amd64.deb` | Pardus ETAP 23 / Debian 12 kurulum paketi (çevrimdışı, ~70 MB) |
-| `tahtapdf-1.3.0-kaynak.tar.gz` | Uygulamanın kaynak kodu |
+| `tahtapdf_1.3.1_amd64.deb` | Pardus ETAP 23 / Debian 12 kurulum paketi (çevrimdışı, ~70 MB) |
+| `tahtapdf-1.3.1-kaynak.tar.gz` | Uygulamanın kaynak kodu |
 | `SHA256SUMS.txt` | Dosya bütünlük özetleri |
 | `THIRD_PARTY_NOTICES.md` | Pakete gömülü üçüncü taraf bileşenler ve lisansları |
 
@@ -24,7 +24,7 @@ Kaynak kodu GitHub'da: <https://github.com/hafizoglunet/TahtaPDF>
 ### Kurulum
 
 1. `.deb` dosyasını indirin.
-2. Çift tıklayıp **Pardus Paket Kurucu** ile kurun ya da uçbirimde: `sudo dpkg -i tahtapdf_1.3.0_amd64.deb`
+2. Çift tıklayıp **Pardus Paket Kurucu** ile kurun ya da uçbirimde: `sudo dpkg -i tahtapdf_1.3.1_amd64.deb`
 3. Masaüstündeki **TahtaPDF** kısayolundan açın.
 
 Paket yalnızca Pardus'ta yerleşik gelen `python3` paketine ihtiyaç duyar; ek paket veya internet bağlantısı gerekmez.
