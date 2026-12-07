@@ -1,0 +1,43 @@
+# --- Python ---
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+
+# --- Gömülü ikili bileşenler (packaging/ betikleriyle resmî kaynaklardan yeniden indirilir) ---
+vendor/
+vendor_qt/
+vendor_ocr/
+vendor_pyqt5_linux/
+vendor_ocr_linux/
+vendor_ocr_win/
+tessdata/
+*.deb
+*.whl
+*.so
+*.so.*
+*.dll
+*.exe
+*.traineddata
+
+# --- Derleme / yayın çıktıları (GitHub Releases ve proje sayfasında yayımlanır) ---
+dist/
+build/
+
+# --- Yerel ve kişisel dosyalar ---
+logs/
+*.log
+*.lnk
+*.tahtapdf.tmp
+*_Cozumlu.pdf
+.agent/
+.agents/
+SURUM_HARITASI.md
+SPEC.md
+GEMINI.md
+AGENTS.md
+.idea/
+.vscode/
+Thumbs.db
+desktop.ini

@@ -1,0 +1,1242 @@
+# -*- coding: utf-8 -*-
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (C) 2026 Mahmut HAFIZOĞLU <https://www.hafizoglu.net>
+"""TahtaPDF - Ana pencere: kısayollar, overlay yerleşimi, mod yönetimi, dosya/kayıt akışı."""
+from __future__ import annotations
+
+import os
+from typing import Optional, Sequence, Tuple
+
+from PyQt5.QtCore import QPoint, QRect, QRectF, QSettings, Qt, QTimer, pyqtSignal
+from PyQt5.QtGui import QKeySequence
+from PyQt5.QtWidgets import (QFileDialog, QLabel, QMainWindow, QMessageBox, QPushButton, QShortcut,
+                             QVBoxLayout, QWidget)
+
+from core import APP_NAME, APP_VERSION
+from core.format_loader import ALL_SUPPORTED_EXTS, build_open_file_filter, is_image_path, is_supported_path
+from core.ink_store import InkStore, TextPatch
+from core.pdf_engine import PdfEngine
+from core.recent_and_usb import RecentStore
+from ui.canvas_view import CanvasView, WelcomePanel
+from ui.curtain_overlay import CurtainOverlay
+from ui.focus_bar import FocusBar
+from ui.ocr_dialogs import SelectionActionBar, TextCaptureDialog, TextPatchDialog
+from ui.quick_popups import ERASER_SIZES, EraserPopup, FocusModePopup, ViewPopup
+from ui.dialogs import (AboutDialog, BlankPageDialog, FirstRunSetupDialog, InsertPdfDialog,
+                        LinkOpenDialog, RangeSelectDialog, SaveChoiceDialog)
+from ui.icons import app_icon
+from ui.pen_popup import PenSettingsPopup, load_cfg, save_cfg
+from ui.numpad_popup import NumpadPopup
+from ui.page_drawer import (
+    DRAWER_DEFAULT_W,
+    DRAWER_MAX_W,
+    DRAWER_MIN_W,
+    DRAWER_W,
+    DRAWER_WIDTH_KEY,
+    SPLITTER_HANDLE_W,
+    DrawerSplitter,
+    PageDrawer,
+)
+from ui.presentation_pill import PresentationPill
+from ui.theme import PEN_COLORS
+from ui.top_bar import TopBar
+
+
+LINK_DIALOG_HOOK = None
+
+
+class Stage(QWidget):
+    """Tuval + tüm pencere içi üst katmanların (pill, numpad, çekmece, toast) ortak kabı."""
+    resized = pyqtSignal()
+
+    def resizeEvent(self, e) -> None:  # noqa: N802
+        super().resizeEvent(e)
+        self.resized.emit()
+
+
+class Toast(QLabel):
+    def __init__(self, parent: QWidget) -> None:
+        super().__init__(parent)
+        self.setObjectName("Toast")
+        self.setAlignment(Qt.AlignCenter)
+        self.setAttribute(Qt.WA_TransparentForMouseEvents, True)  # tıklamaları yutmaz
+        self._t = QTimer(self)
+        self._t.setSingleShot(True)
+        self._t.timeout.connect(self.hide)
+        self.hide()
+
+    def show_text(self, text: str, ms: int = 2400) -> None:
+        self.setText(text)
+        self.adjustSize()
+        self.reposition()
+        self.show()
+        self.raise_()
+        self._t.start(ms)
+
+    def reposition(self) -> None:
+        p = self.parentWidget()
+        self.move((p.width() - self.width()) // 2, p.height() - self.height() - 40)
+
+
+class MainWindow(QMainWindow):
+    def __init__(self) -> None:
+        super().__init__()
+        self._ready = False      # __init__ bitmeden resizeEvent/_ensure_pill çalışmasın
+        self._ensuring = False   # _ensure_pill yeniden girişi (sonsuz resize döngüsü) koruması
+        self.engine = PdfEngine(self)
+        self.ink = InkStore()
+        self.tool = "pan"
+        self.color = "red"
+        self.presenting = False
+        self._was_maximized = True
+        self.setAcceptDrops(True)
+        self.setWindowIcon(app_icon())
+        self.resize(1280, 800)
+        self._update_title()
+
+        central = QWidget(self)
+        v = QVBoxLayout(central)
+        v.setContentsMargins(0, 0, 0, 0)
+        v.setSpacing(0)
+        self.top = TopBar(central)
+        self.splitter = DrawerSplitter(Qt.Horizontal, central)
+        self.drawer = PageDrawer(self.splitter, self.engine)
+        self.stage = Stage(self.splitter)
+        self.stage.setMinimumWidth(320)
+        self.splitter.addWidget(self.drawer)
+        self.splitter.addWidget(self.stage)
+        self.splitter.setStretchFactor(0, 0)
+        self.splitter.setStretchFactor(1, 1)
+        v.addWidget(self.top)
+        v.addWidget(self.splitter, 1)
+        self.setCentralWidget(central)
+
+        self.canvas = CanvasView(self.engine, self.ink, self.stage)
+        self.pill = PresentationPill(self.stage)
+        self.pen_popup = PenSettingsPopup(self.stage)
+        self.pen_popup.changed.connect(self._pen_cfg_changed)
+        self.canvas.pen_cfg = load_cfg("pen")
+        self.canvas.hl_cfg = load_cfg("highlighter")
+        self.numpad = NumpadPopup(self.stage)
+        self.toast = Toast(self.stage)
+        self.focus_bar = FocusBar(self.stage)          # [Odaktan Çık] + soru kronometresi
+        self.focus_exit = self.focus_bar.exit_btn
+        self.focus_exit.clicked.connect(lambda: self.canvas.exit_focus())
+        self.focus_bar.linkClicked.connect(self._open_detected_focus_link)
+        self._detected_focus_target: Optional[dict] = None
+        self.drawer.ink_painter = self._paint_thumb_ink
+        self.recent = RecentStore()
+        self.curtain = CurtainOverlay(self.stage)
+        self.curtain.closed.connect(self._sync_curtain)
+        self.curtain.geometryUpdated.connect(self._on_curtain_geometry_updated)
+        self.eraser_popup = EraserPopup(self.stage)
+        self.eraser_popup.sizeChanged.connect(self._eraser_size_changed)
+        self.eraser_popup.clearPageRequested.connect(self.clear_page)
+        self.view_popup = ViewPopup(self.stage)
+        self.view_popup.viewModeRequested.connect(self._view_mode_requested)
+        self.view_popup.fitRequested.connect(self._fit_requested)
+        self.view_popup.warmToggled.connect(self._warm_toggled)
+        self.focus_popup = FocusModePopup(self.stage)
+        self.focus_popup.modeSelected.connect(self._focus_mode_selected)
+        self.selection_bar = SelectionActionBar(self.stage)
+        self.selection_bar.zoomClicked.connect(self._act_selection_zoom)
+        self.selection_bar.captureClicked.connect(self._act_selection_capture)
+        self.selection_bar.patchClicked.connect(self._act_selection_patch)
+        self.selection_bar.linkClicked.connect(self._act_selection_link)
+        self.selection_bar.cancelClicked.connect(self._cancel_selection)
+        self.welcome = WelcomePanel(self.stage, self.recent)
+        self.welcome.openFile.connect(self.open_file)
+        self.welcome.openDialog.connect(self.open_dialog)
+        self.welcome.browseRequested.connect(self.open_dialog)
+        _qs = QSettings("Hafizoglu", "TahtaPDF")
+        try:
+            raw_dw = int(_qs.value(DRAWER_WIDTH_KEY, DRAWER_DEFAULT_W))
+        except (TypeError, ValueError):
+            raw_dw = DRAWER_DEFAULT_W
+        self._drawer_width = max(DRAWER_MIN_W, min(DRAWER_MAX_W, raw_dw))
+        self._restoring_drawer = False
+        self._in_win_resize = False
+        self._drawer_open_before_present = False
+        self.splitter.splitterMoved.connect(self._on_splitter_moved)
+        self.drawer.widthChanged.connect(self._on_drawer_width_changed)
+        self.drawer.shown.connect(self._on_drawer_shown)
+        self.drawer.hidden.connect(self._on_drawer_hidden)
+        self.focus_action_mode = str(_qs.value("focus/action_mode", "ask"))
+        if self.focus_action_mode not in ("ask", "zoom", "capture", "patch"):
+            self.focus_action_mode = "ask"
+        self.canvas.eraser_px = ERASER_SIZES.get(str(_qs.value("eraser/size", "normal")), 20.0)
+        self.canvas.warm_paper = str(_qs.value("view/warm_paper", "false")).lower() in ("true", "1")
+        saved_extra = str(_qs.value("pen/extra_color", "#0F172A"))
+        self.extra_pen_color = saved_extra if (saved_extra.startswith("#") and len(saved_extra) == 7) else "#0F172A"
+        if self.canvas.pen_cfg["color"].upper() not in ("#EF4444", "#38BDF8", "#FACC15"):
+            self.extra_pen_color = self.canvas.pen_cfg["color"]
+        self.pill.hide()
+        self.stage.resized.connect(self._layout_overlays)
+
+        t = self.top
+        t.openClicked.connect(self.open_dialog)
+        t.saveClicked.connect(self.save)
+        t.pagesClicked.connect(self.toggle_drawer)
+        t.prevClicked.connect(self.canvas.prev_page)
+        t.nextClicked.connect(self.canvas.next_page)
+        t.pageNumClicked.connect(lambda: self.open_numpad(self.top.page_btn))
+        t.fitClicked.connect(lambda: self.toggle_view_popup(self.top._fit))
+        t.curtainClicked.connect(self.toggle_curtain)
+        t.toolSelected.connect(lambda k: self.on_tool_tap(k, self.top._tools.get(k)))
+        t.colorSelected.connect(self.set_color)
+        t.undoClicked.connect(self.undo)
+        t.focusClicked.connect(lambda: self.on_focus(self.top.focus_btn))
+        t.blankClicked.connect(self.add_blank_page)
+        t.presentClicked.connect(self.toggle_presentation)
+        t.aboutClicked.connect(lambda: AboutDialog(self).exec_())
+
+        p = self.pill
+        p.prevClicked.connect(self.canvas.prev_page)
+        p.nextClicked.connect(self.canvas.next_page)
+        p.pageNumClicked.connect(lambda: self.open_numpad(self.pill.page_btn))
+        p.toolSelected.connect(lambda k: self.on_tool_tap(k, self.pill._tools.get(k)))
+        p.colorSelected.connect(self.set_color)
+        p.undoClicked.connect(self.undo)
+        p.focusClicked.connect(lambda: self.on_focus(self.pill.focus_btn))
+        p.blankClicked.connect(self.add_blank_page)
+        p.finishClicked.connect(self.exit_presentation)
+        p.curtainClicked.connect(self.toggle_curtain)
+        p.opacityChanged.connect(lambda v: self.toast.show_text("Şeffaflık: %%%d" % round(v * 100), 1500))
+
+        c = self.canvas
+        c.pageChanged.connect(self._on_page_changed)
+        c.touched.connect(self._hide_popups)   # tuvale dokunulunca ayar kutuları kapanır
+        c.openRequested.connect(self.open_dialog)
+        c.focusChanged.connect(self._on_focus_changed)
+        c.fitChanged.connect(lambda m: self.top.set_fit_icon(m == "width"))
+        c.inkChanged.connect(self._on_ink_changed)
+        c.regionSelected.connect(self._on_region_selected)
+        c.patchTapped.connect(self._on_patch_tapped)
+        c.tapAtPagePoint.connect(self._on_canvas_tap)
+
+        self.numpad.page_selected.connect(self.canvas.go_to)
+        self.numpad.view_mode_selected.connect(self._view_mode_requested)
+        d = self.drawer
+        d.pageSelected.connect(self.canvas.go_to)
+        d.closeRequested.connect(self.drawer.hide)
+        d.deleteRequested.connect(self.delete_page)
+        d.rotateRequested.connect(self.rotate_page)
+        d.moveRequested.connect(self.move_page)
+        d.deleteManyRequested.connect(self.delete_pages_many)
+        d.blankRequested.connect(self.add_blank_page)
+        d.pdfRequested.connect(self.add_pdf)
+        d.rangeRequested.connect(self.select_range)
+
+        def sc(keys, fn):
+            for k in keys:
+                s = QShortcut(QKeySequence(k), self)
+                s.setContext(Qt.WindowShortcut)
+                s.activated.connect(fn)
+
+        sc(["F5"], self.toggle_presentation)
+        sc(["Esc"], self.on_escape)
+        sc(["Right", "Down", "PgDown", "Space"], lambda: self._nav(1))
+        sc(["Left", "Up", "PgUp"], lambda: self._nav(-1))
+        sc(["Ctrl+O"], self.open_dialog)
+        sc(["Ctrl+S"], self.save)
+        sc(["Ctrl+Z"], self.undo)
+
+        self._layout_overlays()
+        self._sync()
+        self._sync_cfg_ui()
+        self._update_welcome()
+        self._ready = True
+
+    # ------------------------------------------------------------ yerleşim
+    def _layout_overlays(self) -> None:
+        s = self.stage
+        self.canvas.setGeometry(0, 0, s.width(), s.height())
+        self.canvas.lower()
+        if self.pill.isVisible():
+            self.pill.reposition()
+        if self.numpad.isVisible():
+            self.numpad.setGeometry(QRect(
+                max(20, (s.width() - self.numpad.width()) // 2), 20, self.numpad.width(), self.numpad.height()))
+        self.toast.reposition()
+        self.curtain.relayout()
+        self.focus_bar.adjustSize()
+        self.focus_bar.move((s.width() - self.focus_bar.width()) // 2, 20)
+        if self.selection_bar.isVisible() and self.canvas.pending_selection is not None:
+            self.selection_bar.place_near(self.canvas.pending_selection_screen_rect(), s.rect())
+        if not self.engine.is_open:
+            self.welcome.setGeometry(0, 0, s.width(), s.height())
+        self._raise_overlays()
+
+    # ------------------------------------------------------------ durum
+    def _total(self) -> int:
+        return self.engine.page_count
+
+    def _sync(self) -> None:
+        total = self._total()
+        page = self.canvas.page
+        self.color = self._color_key()
+        self.top.sync(self.tool, self.color, self._focus_armed(), page, total)
+        self.pill.sync(self.tool, self.color, self._focus_armed(), page, total)
+
+    def _focus_armed(self) -> bool:
+        return self.canvas.focus_active or self.tool == "focus"
+
+    def _update_title(self) -> None:
+        app_label = "%s v%s" % (APP_NAME, APP_VERSION)
+        name = os.path.basename(self.engine.file_path) if getattr(self, "engine", None) and self.engine.file_path else ""
+        mark = "*" if self.has_unsaved() else ""
+        self.setWindowTitle("%s%s — %s" % (mark, name, app_label) if name else app_label)
+
+    def has_unsaved(self) -> bool:
+        return self.engine.is_open and (self.ink.has_ink() or self.engine.structural_dirty)
+
+    def _color_key(self) -> str:
+        hx = self.canvas.pen_cfg["color"].upper()
+        for k in ("red", "blue", "yellow"):
+            if PEN_COLORS[k][0].upper() == hx:
+                return k
+        if hx == self.extra_pen_color.upper():
+            return "black"
+        return ""
+
+    def _sync_cfg_ui(self) -> None:
+        for bar in (self.top, self.pill):
+            bar.set_hl_color(self.canvas.hl_cfg["color"])
+            bar.set_extra_color(self.extra_pen_color)
+
+    def on_tool_tap(self, tool: str, anchor) -> None:
+        """Başka araçtayken ilk dokunuş aracı seçer; zaten aktif Kalem/Fosforlu'ya tekrar dokunmak ayar kutusunu açar/kapatır."""
+        mode = {"pen": "pen", "hl": "highlighter"}.get(tool)
+        if self.tool == tool and anchor is not None:
+            if mode:
+                self.toggle_pen_popup(mode, anchor)
+                self._sync()
+                return
+            if tool == "eraser":
+                self.toggle_eraser_popup(anchor)
+                self._sync()
+                return
+        self.set_tool(tool)
+
+    def _hide_popups(self) -> None:
+        for pp in (self.pen_popup, self.eraser_popup, self.view_popup, self.focus_popup):
+            pp.hide()
+        self._cancel_selection()
+
+    def _cancel_selection(self) -> None:
+        self.selection_bar.hide()
+        self.canvas.clear_pending_selection()
+
+    def _place_popup(self, pp, anchor) -> None:
+        """Kutuyu düğmenin yanına (sunumda hapın yanına) ve pencere kenarından >= 20 px içeride konumlar."""
+        st = self.stage
+        pp.adjustSize()
+        a_tl = st.mapFromGlobal(anchor.mapToGlobal(QPoint(0, 0)))
+        w, h = pp.width(), pp.height()
+        if self.presenting and self.pill.isVisible() and self.pill.isAncestorOf(anchor):
+            x = self.pill.x() - w - 8 if self.pill.edge == "right" else self.pill.x() + self.pill.width() + 8
+            y = a_tl.y() + anchor.height() // 2 - h // 2
+        else:
+            x, y = a_tl.x(), 20
+        mx = 20 if st.width() >= w + 40 else max(4, (st.width() - w) // 2)
+        my = 20 if st.height() >= h + 40 else max(4, (st.height() - h) // 2)
+        x = max(mx, min(x, max(mx, st.width() - w - mx)))
+        y = max(my, min(y, max(my, st.height() - h - my)))
+        pp.move(x, y)
+        pp.raise_()
+
+    def toggle_pen_popup(self, mode: str, anchor) -> None:
+        pp = self.pen_popup
+        if pp.is_open_for(mode):
+            pp.hide()
+            return
+        self.eraser_popup.hide()
+        self.view_popup.hide()
+        self.focus_popup.hide()
+        cfg = self.canvas.pen_cfg if mode == "pen" else self.canvas.hl_cfg
+        pp.open_for(mode, cfg)
+        self._place_popup(pp, anchor)
+
+    def toggle_eraser_popup(self, anchor) -> None:
+        pp = self.eraser_popup
+        if pp.isVisible():
+            pp.hide()
+            return
+        self.pen_popup.hide()
+        self.view_popup.hide()
+        self.focus_popup.hide()
+        pp.open_for(self._eraser_key())
+        self._place_popup(pp, anchor)
+
+    def toggle_view_popup(self, anchor) -> None:
+        pp = self.view_popup
+        if pp.isVisible():
+            pp.hide()
+            return
+        self.pen_popup.hide()
+        self.eraser_popup.hide()
+        self.focus_popup.hide()
+        pp.open_for(self.canvas.fit_mode, self.canvas.warm_paper, self.canvas.view_mode)
+        self._place_popup(pp, anchor)
+
+    def toggle_focus_popup(self, anchor) -> None:
+        pp = self.focus_popup
+        if pp.isVisible():
+            pp.hide()
+            return
+        self.pen_popup.hide()
+        self.eraser_popup.hide()
+        self.view_popup.hide()
+        pp.open_for(self.focus_action_mode)
+        self._place_popup(pp, anchor)
+
+    def set_focus_mode(self, key: str) -> None:
+        if key not in ("ask", "zoom", "capture", "patch"):
+            key = "ask"
+        self.focus_action_mode = key
+        QSettings("Hafizoglu", "TahtaPDF").setValue("focus/action_mode", key)
+        if self.focus_popup.isVisible():
+            self.focus_popup.set_mode(key, False)
+
+    def _focus_mode_selected(self, key: str) -> None:
+        self.set_focus_mode(key)
+        self.focus_popup.hide()
+        names = {
+            "ask": "Bölge Seçince Sor",
+            "zoom": "Doğrudan Büyüt",
+            "capture": "Doğrudan Metni Al",
+            "patch": "Doğrudan Metni Düzenle",
+        }
+        self.toast.show_text("Odakla modu: %s" % names.get(key, key), 1800)
+
+    def _eraser_key(self) -> str:
+        return "wide" if self.canvas.eraser_px > 30 else "normal"
+
+    def _eraser_size_changed(self, key: str) -> None:
+        self.canvas.eraser_px = ERASER_SIZES.get(key, 20.0)
+        QSettings("Hafizoglu", "TahtaPDF").setValue("eraser/size", key)
+
+    def clear_page(self) -> None:
+        n = self.ink.clear_page(self.canvas.page)
+        self.canvas.update()
+        self._invalidate_visible_thumbs()
+        self._update_title()
+        self.toast.show_text("%d çizim temizlendi (Geri Al ile geri gelir)" % n if n else "Bu sayfada çizim yok", 2200)
+
+    def _view_mode_requested(self, mode: str) -> None:
+        self.set_view_mode(mode)
+
+    def set_view_mode(self, mode: str) -> None:
+        self.canvas.set_view_mode(mode)
+        if self.view_popup.isVisible():
+            self.view_popup.open_for(self.canvas.fit_mode, self.canvas.warm_paper, self.canvas.view_mode)
+
+    def _fit_requested(self, mode: str) -> None:
+        self.canvas.set_fit_mode(mode)
+        self.top.set_fit_icon(mode == "width")
+        self.view_popup.open_for(self.canvas.fit_mode, self.canvas.warm_paper, self.canvas.view_mode)
+
+    def _warm_toggled(self, on: bool) -> None:
+        self.canvas.warm_paper = bool(on)
+        self.canvas.update()
+        QSettings("Hafizoglu", "TahtaPDF").setValue("view/warm_paper", bool(on))
+
+    def toggle_curtain(self) -> None:
+        self.curtain.toggle()
+        self._on_curtain_geometry_updated()
+        self._sync_curtain()
+
+    def _on_curtain_geometry_updated(self) -> None:
+        if not getattr(self, "_ready", False):
+            return
+        self.canvas.lower()
+        self._raise_overlays()        # perde tuvalin üstünde ama hap/çekmece/kutuların ALTINDA kalır
+
+    def _sync_curtain(self) -> None:
+        on = self.curtain.isVisible()
+        self.top.set_curtain(on)
+        self.pill.set_curtain(on)
+
+    def _update_welcome(self) -> None:
+        """Karşılama paneli yalnızca PDF açık değilken görünür (USB taraması panel görününce yapılır)."""
+        if self.engine.is_open:
+            self.welcome.hide()
+            return
+        self.welcome.setGeometry(0, 0, self.stage.width(), self.stage.height())
+        self.welcome.show()
+        self.welcome.raise_()
+
+    def _pen_cfg_changed(self, mode: str, cfg: dict) -> None:
+        if mode == "pen":
+            self.canvas.pen_cfg = dict(cfg)
+            if cfg["color"].upper() not in ("#EF4444", "#38BDF8", "#FACC15"):
+                self.extra_pen_color = cfg["color"]
+                QSettings("Hafizoglu", "TahtaPDF").setValue("pen/extra_color", self.extra_pen_color)
+        else:
+            self.canvas.hl_cfg = dict(cfg)
+        save_cfg(mode, cfg)
+        self._sync_cfg_ui()
+        self._sync()
+
+    def set_tool(self, tool: str) -> None:
+        if tool == "focus" and self.canvas.focus_active:
+            return
+        if self.pen_popup.isVisible() and {"pen": "pen", "hl": "highlighter"}.get(tool) != self.pen_popup.mode:
+            self.pen_popup.hide()
+        if tool != "eraser":
+            self.eraser_popup.hide()
+        if tool != "focus":
+            self.focus_popup.hide()
+            self._cancel_selection()
+        self.tool = tool
+        self.canvas.tool = tool
+        self.canvas.update()
+        self._sync()
+
+    def set_color(self, key: str) -> None:
+        self.canvas.pen_cfg["color"] = self.extra_pen_color if key == "black" else PEN_COLORS[key][0]
+        save_cfg("pen", self.canvas.pen_cfg)
+        if self.pen_popup.is_open_for("pen"):
+            self.pen_popup.open_for("pen", self.canvas.pen_cfg)
+        self.set_tool("pen")
+
+    def on_focus(self, anchor: Optional[QWidget] = None) -> None:
+        if not self.engine.is_open:
+            return
+        if self.canvas.focus_active:
+            self.canvas.exit_focus()
+        elif self.tool == "focus":
+            if anchor is not None:
+                self.toggle_focus_popup(anchor)
+                self._sync()
+            else:
+                self.set_tool("pan")
+        else:
+            self.set_tool("focus")
+            self.toast.show_text("Bölgeyi çerçeveleyin: Büyüt • Metni Al • Metni Düzenle")
+
+    # ------------------------------------------------------------ Akıllı Bölge Seçimi & OCR / Metin Yaması
+    def _on_region_selected(self, page_idx: int, pdf_rect, screen_rect) -> None:
+        r_copy = QRectF(pdf_rect)
+        mode = self.focus_action_mode
+        if mode == "zoom":
+            self._cancel_selection()
+            self.canvas.enter_focus_pdf(page_idx, r_copy)
+        elif mode == "capture":
+            self._cancel_selection()
+            QTimer.singleShot(0, lambda pg=page_idx, rc=r_copy: self.open_capture_for_region(pg, rc))
+        elif mode == "patch":
+            self._cancel_selection()
+            QTimer.singleShot(0, lambda pg=page_idx, rc=r_copy: self.open_patch_for_region(pg, rc))
+        else:
+            self._detected_focus_target = self.engine.resolve_target_in_rect(page_idx, r_copy)
+            self.selection_bar.set_has_link(self._detected_focus_target is not None)
+            self.selection_bar.place_near(screen_rect, self.stage.rect())
+            self._raise_overlays()
+
+    def _act_selection_link(self) -> None:
+        tgt = self._detected_focus_target
+        self._cancel_selection()
+        if tgt is not None:
+            self._present_resolved_target(tgt)
+
+    def _act_selection_zoom(self) -> None:
+        sel = self.canvas.pending_selection
+        self._cancel_selection()
+        if sel is not None:
+            pg, pr = sel
+            self.canvas.enter_focus_pdf(pg, QRectF(pr))
+
+    def _act_selection_capture(self) -> None:
+        sel = self.canvas.pending_selection
+        self._cancel_selection()
+        if sel is not None:
+            pg, pr = sel
+            r_copy = QRectF(pr)
+            QTimer.singleShot(0, lambda: self.open_capture_for_region(pg, r_copy))
+
+    def _act_selection_patch(self) -> None:
+        sel = self.canvas.pending_selection
+        self._cancel_selection()
+        if sel is not None:
+            pg, pr = sel
+            r_copy = QRectF(pr)
+            QTimer.singleShot(0, lambda: self.open_patch_for_region(pg, r_copy))
+
+    def _on_patch_tapped(self, page_idx: int, patch: TextPatch) -> None:
+        QTimer.singleShot(0, lambda pg=page_idx, pt=patch: self.open_patch_for_region(pg, None, existing_patch=pt))
+
+    def _find_overlapping_patch(self, page_idx: int, pdf_rect) -> Optional[TextPatch]:
+        """Seçilen dikdörtgenin merkezinde veya önemli oranda kesiştiği mevcut yamayı bulur."""
+        r = pdf_rect.normalized()
+        hit = self.ink.patch_at(page_idx, r.center())
+        if hit is not None:
+            return hit
+        for ptch in reversed(self.ink.patches_on(page_idx)):
+            px0, py0, px1, py1 = ptch.bounds()
+            pr = QRectF(px0, py0, px1 - px0, py1 - py0)
+            inter = r.intersected(pr)
+            if not inter.isEmpty():
+                area_inter = inter.width() * inter.height()
+                area_min = max(1.0, min(r.width() * r.height(), pr.width() * pr.height()))
+                if area_inter / area_min >= 0.45:
+                    return ptch
+        return None
+
+    def open_capture_for_region(self, page_idx: int, pdf_rect) -> None:
+        existing = self._find_overlapping_patch(page_idx, pdf_rect)
+        if existing is not None and existing.text.strip():
+            txt, source, ocr_ok = existing.text, "digital", True
+        else:
+            txt, source, ocr_ok = self.engine.extract_region_text(page_idx, pdf_rect)
+
+        dlg = TextCaptureDialog(txt, source=source, ocr_available=ocr_ok, parent=self)
+        res = dlg.exec_()
+        if dlg.copied and res != dlg.Accepted:
+            self.toast.show_text("Metin panoya kopyalandı", 1800)
+        if res == dlg.Accepted:
+            if dlg.action_result == "to_blank_page" and txt.strip():
+                self.transfer_text_to_blank_page(page_idx, txt)
+            elif dlg.action_result == "edit_in_place":
+                self.open_patch_for_region(page_idx, pdf_rect, existing_patch=existing, preloaded_text=txt)
+
+    def transfer_text_to_blank_page(self, after_page_idx: int, text: str) -> int:
+        new_idx = self.engine.insert_blank_pages(after_page_idx + 1, "white", 1)
+        self.ink.on_pages_inserted(new_idx, 1)
+        sz = self.engine.get_page_size(new_idx)
+        pw, ph = max(200.0, sz.width()), max(200.0, sz.height())
+        lines = max(1, len(text.splitlines()), (len(text) // 58) + 1)
+        box_h = min(ph * 0.42, max(64.0, lines * 24.0 + 22.0))
+        patch = TextPatch(
+            rect=(36.0, 32.0, pw - 36.0, 32.0 + box_h),
+            text=text.strip(),
+            bg_color="#F8FAFC",
+            fg_color="#0F172A",
+            font_size=0.0,
+            bold=False,
+            align="left",
+        )
+        self.ink.add_patch(new_idx, patch)
+        self._structure_done(new_idx)
+        self.set_tool("pen")
+        self.toast.show_text("Metin yeni boş çalışma sayfasına aktarıldı (Sayfa %d)" % (new_idx + 1), 2400)
+        return new_idx
+
+    def prepare_patch_dialog(
+        self,
+        page_idx: int,
+        pdf_rect,
+        existing_patch: Optional[TextPatch] = None,
+        preloaded_text: Optional[str] = None,
+    ) -> Tuple[TextPatchDialog, Optional[TextPatch]]:
+        """
+        Ana GUI thread'inde bölgedeki mevcut yamayı veya hibrit/OCR metni + parşömen/zemin dokusunu
+        ve yazı stilini (Serif/Sans, '• Kalın Başlık:', gerçek punto) algılayıp dolu TextPatchDialog hazırlar.
+        """
+        if existing_patch is None and pdf_rect is not None:
+            existing_patch = self._find_overlapping_patch(page_idx, pdf_rect)
+
+        if existing_patch is not None:
+            rect_tup = existing_patch.bounds()
+            init_txt = existing_patch.text
+            bg_hex = existing_patch.bg_color
+            fg_hex = existing_patch.fg_color
+            fsize = existing_patch.font_size
+            bold = existing_patch.bold
+            italic = existing_patch.italic
+            lead_bold = existing_patch.lead_bold
+            fam_kind = existing_patch.font_family_kind
+            bg_png = existing_patch.bg_png
+            if not bg_png:
+                x0, y0, x1, y1 = rect_tup
+                bg_png, _, _ = self.engine.build_clean_background(page_idx, QRectF(x0, y0, x1 - x0, y1 - y0))
+            bg_mode = existing_patch.bg_mode
+            line_spacing = existing_patch.line_spacing
+            align = existing_patch.align
+            is_existing = True
+        else:
+            r = pdf_rect.normalized()
+            rect_tup = (r.left(), r.top(), r.right(), r.bottom())
+            if preloaded_text is not None and preloaded_text.strip():
+                raw_txt = preloaded_text
+            else:
+                raw_txt, _, _ = self.engine.extract_region_text(page_idx, r)
+            bg_png, bg_hex, fg_hex = self.engine.build_clean_background(page_idx, r)
+            st = self.engine.detect_region_style(page_idx, r, ocr_text=raw_txt)
+            init_txt = st.get("normalized_text", raw_txt)
+            bg_hex = st.get("bg_color", bg_hex).upper()
+            fg_hex = st.get("fg_color", fg_hex).upper()
+            fsize = float(st.get("font_size", 0.0))
+            bold = bool(st.get("bold", False))
+            italic = bool(st.get("italic", False))
+            lead_bold = bool(st.get("lead_bold", False))
+            fam_kind = str(st.get("font_family_kind", "sans"))
+            bg_mode = "texture" if bg_png else "solid"
+            line_spacing = float(st.get("line_spacing", 1.20))
+            align = "left"
+            is_existing = False
+
+        dlg = TextPatchDialog(
+            rect=rect_tup,
+            initial_text=init_txt,
+            bg_color=bg_hex,
+            fg_color=fg_hex,
+            font_size=fsize,
+            bold=bold,
+            align=align,
+            font_family_kind=fam_kind,
+            italic=italic,
+            lead_bold=lead_bold,
+            bg_mode=bg_mode,
+            bg_png=bg_png,
+            line_spacing=line_spacing,
+            is_existing=is_existing,
+            parent=self,
+        )
+        return (dlg, existing_patch)
+
+    def open_patch_for_region(
+        self,
+        page_idx: int,
+        pdf_rect,
+        existing_patch: Optional[TextPatch] = None,
+        preloaded_text: Optional[str] = None,
+    ) -> bool:
+        dlg, resolved_existing = self.prepare_patch_dialog(
+            page_idx, pdf_rect, existing_patch=existing_patch, preloaded_text=preloaded_text
+        )
+        is_existing = resolved_existing is not None
+        if dlg.exec_() != dlg.Accepted:
+            return False
+
+        if is_existing and dlg.delete_requested and resolved_existing is not None:
+            self.ink.remove_patch(page_idx, resolved_existing)
+            self.canvas.update()
+            self.drawer.invalidate_thumb(page_idx)
+            self._update_title()
+            self.toast.show_text("Metin yaması kaldırıldı (Geri Al ile geri gelir)", 2000)
+            return True
+
+        new_patch = dlg.build_patch()
+        if is_existing and resolved_existing is not None:
+            self.ink.update_patch(page_idx, resolved_existing, new_patch)
+            self.toast.show_text("Metin yaması güncellendi", 1800)
+        else:
+            self.ink.add_patch(page_idx, new_patch)
+            self.toast.show_text("Metin yaması uygulandı (Geri Al ile geri alınabilir)", 2000)
+        self.canvas.update()
+        self.drawer.invalidate_thumb(page_idx)
+        self._update_title()
+        return True
+
+    def _paint_thumb_ink(self, p, page_idx: int, target_r, pt_scale: float) -> None:
+        patches = self.ink.patches_on(page_idx)
+        strokes = self.ink.strokes(page_idx)
+        if not patches and not strokes:
+            return
+        from ui.canvas_view import paint_stroke, paint_text_patch
+        p.save()
+        p.setClipRect(target_r)
+        ox, oy = target_r.left(), target_r.top()
+        for ptch in patches:
+            x0, y0, x1, y1 = ptch.bounds()
+            sr = QRectF(ox + x0 * pt_scale, oy + y0 * pt_scale, (x1 - x0) * pt_scale, (y1 - y0) * pt_scale)
+            paint_text_patch(p, ptch, sr, pt_scale, show_hint=False)
+        for s in strokes:
+            paint_stroke(p, s, pt_scale, ox, oy)
+        p.restore()
+
+    def _invalidate_visible_thumbs(self) -> None:
+        pages = {self.canvas.page} | set(self.canvas.visible_pages)
+        for pg in pages:
+            self.drawer.invalidate_thumb(pg)
+
+    def _on_ink_changed(self) -> None:
+        self._invalidate_visible_thumbs()
+        self._update_title()
+
+    def _present_resolved_target(self, target: Optional[dict]) -> None:
+        if not target:
+            return
+        kind = str(target.get("kind") or "")
+        if kind == "goto":
+            dst = int(target.get("page", -1))
+            if 0 <= dst < self.engine.page_count:
+                if self.canvas.focus_active:
+                    self.canvas.exit_focus()
+                self.canvas.go_to(dst)
+                self.toast.show_text("İç bağlantıya gidildi: Sayfa %d" % (dst + 1), 1800)
+            return
+        if LINK_DIALOG_HOOK is not None:
+            LINK_DIALOG_HOOK(target)
+            return
+        val = str(target.get("url") or target.get("raw_text") or "").strip()
+        if not val:
+            return
+        dlg = LinkOpenDialog(val, source=kind or "qr", parent=self)
+        dlg.exec_()
+        if dlg.copied:
+            self.toast.show_text("Adres panoya kopyalandı", 1800)
+        elif dlg.opened:
+            self.toast.show_text("Tarayıcıda açılıyor...", 1800)
+
+    def _on_canvas_tap(self, page_idx: int, pdf_pt) -> None:
+        if self.tool != "pan" or not self.engine.is_open:
+            return
+        target = self.engine.resolve_target_at_point(page_idx, pdf_pt)
+        if target is not None:
+            self._present_resolved_target(target)
+
+    def _open_detected_focus_link(self) -> None:
+        if self._detected_focus_target is not None:
+            self._present_resolved_target(self._detected_focus_target)
+
+    def _on_focus_changed(self, active: bool) -> None:
+        if active and self.canvas.focus_rect is not None:
+            self._detected_focus_target = self.engine.resolve_target_in_rect(
+                self.canvas.page, self.canvas.focus_rect
+            )
+        else:
+            self._detected_focus_target = None
+        self.focus_bar.set_has_link(self._detected_focus_target is not None)
+        self.focus_bar.setVisible(active)
+        self.focus_bar.adjustSize()
+        self.focus_bar.move((self.stage.width() - self.focus_bar.width()) // 2, 20)
+        self._raise_overlays()
+        self.set_tool("pen" if active else "pan")
+
+    def _on_page_changed(self, i: int) -> None:
+        if self.engine.file_path:
+            self.recent.update_page(self.engine.file_path, i + 1)
+        self.drawer.set_current(i)
+        self._sync()
+        self._update_title()
+
+    def undo(self) -> None:
+        if not self.canvas.undo():
+            self.toast.show_text("Geri alınacak işlem yok", 1200)
+        self._invalidate_visible_thumbs()
+        self._update_title()
+
+    def _nav(self, d: int) -> None:
+        if self.numpad.isVisible():
+            return
+        self.canvas.go_to(self.canvas.page + d)
+
+    def on_escape(self) -> None:
+        if (
+            self.pen_popup.isVisible()
+            or self.eraser_popup.isVisible()
+            or self.view_popup.isVisible()
+            or self.focus_popup.isVisible()
+            or self.selection_bar.isVisible()
+        ):
+            self._hide_popups()
+        elif self.numpad.isVisible():
+            self.numpad.close()
+        elif self.drawer.isVisible():
+            self.drawer.hide()
+        elif self.canvas.focus_active:
+            self.canvas.exit_focus()
+        elif self.tool == "focus":
+            self.set_tool("pan")
+        elif self.presenting:
+            self.exit_presentation()
+
+    # ------------------------------------------------------------ numpad / çekmece
+    def open_numpad(self, anchor: QWidget) -> None:
+        if not self.engine.is_open:
+            return
+        self.numpad.open_for_widget(anchor, self.canvas.page + 1, self._total(), self.canvas.view_mode)
+        self.numpad.raise_()
+
+    def _max_drawer_width(self) -> int:
+        total_w = self.splitter.width() if self.splitter.width() > 200 else self.width()
+        pct_cap = int(total_w * 0.38) if total_w > 0 else DRAWER_MAX_W
+        return max(DRAWER_MIN_W, min(DRAWER_MAX_W, pct_cap))
+
+    def _update_drawer_constraints(self) -> int:
+        max_dw = self._max_drawer_width()
+        self.drawer.setMinimumWidth(DRAWER_MIN_W)
+        self.drawer.setMaximumWidth(max_dw)
+        return max_dw
+
+    def set_drawer_width(self, width_px: int, persist: bool = True) -> int:
+        max_dw = self._update_drawer_constraints()
+        clamped = max(DRAWER_MIN_W, min(max_dw, int(width_px)))
+        self._drawer_width = clamped
+        if persist:
+            qs = QSettings("Hafizoglu", "TahtaPDF")
+            qs.setValue(DRAWER_WIDTH_KEY, clamped)
+            qs.sync()
+        if self.drawer.isVisible():
+            total_w = self.splitter.width() if self.splitter.width() > 200 else self.width()
+            rem = max(320, total_w - clamped - SPLITTER_HANDLE_W)
+            self._restoring_drawer = True
+            try:
+                self.splitter.setSizes([clamped, rem])
+            finally:
+                self._restoring_drawer = False
+        return clamped
+
+    def _persist_drawer_width(self, width_px: int) -> None:
+        clamped = max(DRAWER_MIN_W, min(DRAWER_MAX_W, int(width_px)))
+        self._drawer_width = clamped
+        qs = QSettings("Hafizoglu", "TahtaPDF")
+        qs.setValue(DRAWER_WIDTH_KEY, clamped)
+        qs.sync()
+
+    def _on_splitter_moved(self, pos: int, _index: int) -> None:
+        if not getattr(self, "_ready", False) or self._restoring_drawer or not self.drawer.isVisible():
+            return
+        max_dw = self._update_drawer_constraints()
+        clamped = max(DRAWER_MIN_W, min(max_dw, int(pos)))
+        self._persist_drawer_width(clamped)
+
+    def _on_drawer_width_changed(self, new_w: int) -> None:
+        if not getattr(self, "_ready", False) or self._restoring_drawer or self._in_win_resize:
+            return
+        if self.drawer.isVisible() and new_w >= DRAWER_MIN_W:
+            self._persist_drawer_width(new_w)
+
+    def _on_drawer_shown(self) -> None:
+        max_dw = self._update_drawer_constraints()
+        target = max(DRAWER_MIN_W, min(max_dw, self._drawer_width))
+        total_w = self.splitter.width() if self.splitter.width() > 200 else self.width()
+        rem = max(320, total_w - target - SPLITTER_HANDLE_W)
+        self._restoring_drawer = True
+        try:
+            self.splitter.setSizes([target, rem])
+        finally:
+            self._restoring_drawer = False
+        if self.engine.is_open:
+            self.canvas._settle.stop()
+            self.canvas._refresh()
+
+    def _on_drawer_hidden(self) -> None:
+        if getattr(self, "_ready", False) and self.engine.is_open:
+            QTimer.singleShot(0, self._refit_after_drawer_hide)
+
+    def _refit_after_drawer_hide(self) -> None:
+        if self.engine.is_open:
+            self.canvas._settle.stop()
+            self.canvas._refresh()
+
+    def toggle_drawer(self) -> None:
+        if not self.engine.is_open:
+            return
+        if self.drawer.isVisible():
+            self.drawer.hide()
+        else:
+            self.drawer.refresh(self.canvas.page)
+            self.drawer.show()
+
+    # ------------------------------------------------------------ sunum modu (Faz 2)
+    def toggle_presentation(self) -> None:
+        if self.presenting:
+            self.exit_presentation()
+        else:
+            self.enter_presentation()
+
+    def enter_presentation(self) -> None:
+        """F5 ve [Sunum] butonu AYNI yolu kullanır. Hap katmanı garanti altındadır."""
+        if self.presenting:
+            return
+        self.presenting = True
+        self._drawer_open_before_present = self.drawer.isVisible()
+        if self._drawer_open_before_present:
+            self.drawer.hide()
+        self._was_maximized = self.isMaximized() or not self.isFullScreen()
+        self.top.hide()
+        self.showFullScreen()
+        self.canvas.set_view_mode("single")    # F5 sunumda yatay slaytlar için otomatik Tek Sayfa görünümü
+        self.pill.set_minimized(False)
+        self._ensure_pill()
+        self._sync()
+        # pencere yöneticisi geçişi bitirince tekrar (resizeEvent de çağırır)
+        QTimer.singleShot(100, self._ensure_pill)
+        QTimer.singleShot(400, self._ensure_pill)
+
+    def _ensure_pill(self) -> None:
+        """Hap görünür, tuvalin ÜSTÜNDE ve pencere sınırları içinde olmalı."""
+        if not getattr(self, '_ready', False) or not self.presenting or self._ensuring:
+            return
+        self._ensuring = True
+        try:
+            self.canvas.lower()
+            self.pill.show()
+            self.pill.clamp_to_parent()
+            self.pill.raise_()
+            self._raise_overlays()
+        finally:
+            self._ensuring = False
+
+    def _raise_overlays(self) -> None:
+        for w in (self.welcome, self.curtain, self.focus_bar, self.selection_bar, self.pill,
+                  self.pen_popup, self.eraser_popup, self.view_popup, self.focus_popup, self.numpad, self.toast):
+            w.raise_()
+
+    def resizeEvent(self, e) -> None:  # noqa: N802
+        self._in_win_resize = True
+        try:
+            super().resizeEvent(e)
+            if getattr(self, "_ready", False):
+                max_dw = self._update_drawer_constraints()
+                if self.drawer.isVisible():
+                    target = max(DRAWER_MIN_W, min(max_dw, self._drawer_width))
+                    total_w = max(target + 320, self.splitter.width() or self.width())
+                    self._restoring_drawer = True
+                    try:
+                        self.splitter.setSizes([target, max(320, total_w - target - SPLITTER_HANDLE_W)])
+                    finally:
+                        self._restoring_drawer = False
+            self._ensure_pill()
+        finally:
+            self._in_win_resize = False
+
+    def exit_presentation(self) -> None:
+        if not self.presenting:
+            return
+        self.presenting = False
+        self.pill.hide()
+        self.top.show()
+        if self._was_maximized:
+            self.showMaximized()
+        else:
+            self.showNormal()
+        self.canvas.set_view_mode("continuous")   # Sunumdan çıkınca normal kesintisiz dikey akışa dön
+        if self._drawer_open_before_present and self.engine.is_open:
+            self._drawer_open_before_present = False
+            self._restoring_drawer = True
+            try:
+                self.drawer.refresh(self.canvas.page)
+                self.drawer.show()
+            finally:
+                self._restoring_drawer = False
+        else:
+            self._drawer_open_before_present = False
+        QTimer.singleShot(100, self._layout_overlays)
+
+    # ------------------------------------------------------------ dosya
+    def open_dialog(self, start_dir: str = "") -> None:
+        if not isinstance(start_dir, str):
+            start_dir = ""
+        paths, _ = QFileDialog.getOpenFileNames(
+            self,
+            "Belge veya Görsel Aç",
+            start_dir,
+            build_open_file_filter(),
+        )
+        if not paths:
+            return
+        if len(paths) > 1:
+            self.open_files(paths)
+        else:
+            self.open_file(paths[0])
+
+    def _confirm_unsaved(self) -> bool:
+        """True → devam edilebilir."""
+        if not self.has_unsaved():
+            return True
+        mb = QMessageBox(QMessageBox.Question, APP_NAME, "Kaydedilmemiş değişiklikler var.", parent=self)
+        save = mb.addButton("Kaydet", QMessageBox.AcceptRole)
+        drop = mb.addButton("Kaydetme", QMessageBox.DestructiveRole)
+        mb.addButton("Vazgeç", QMessageBox.RejectRole)
+        mb.exec_()
+        if mb.clickedButton() is save:
+            return self.save()
+        return mb.clickedButton() is drop
+
+    def open_files(self, paths: Sequence[str]) -> bool:
+        """Bir veya birden fazla görseli / belgeyi açar (çoklu görselleri tek sanal PDF'te birleştirir)."""
+        if not paths:
+            return False
+        if not self._confirm_unsaved():
+            return False
+        ok, err = self.engine.open_files(paths)
+        if not ok:
+            QMessageBox.warning(self, APP_NAME, err)
+            return False
+        self.ink.clear()
+        self._cancel_selection()
+        self.drawer.hide()
+        rec = self.recent.get(self.engine.file_path) if len(paths) == 1 else None
+        start = 0
+        if rec and int(rec.get("last_page", 1)) > 1:           # kalınan sayfadan aç
+            start = max(0, min(int(rec["last_page"]) - 1, self.engine.page_count - 1))
+        self.canvas.reload(start)
+        if len(paths) == 1:
+            self.recent.touch(self.engine.file_path, self.engine.page_count, start + 1)
+        if len(paths) > 1:
+            self.toast.show_text("%d görsel birleştirildi (%d sayfa)" % (len(paths), self.engine.page_count), 2400)
+        elif start > 0:
+            self.toast.show_text("Kaldığınız sayfa açıldı: Sayfa %d" % (start + 1), 2600)
+        self._update_welcome()
+        self._sync()
+        self._update_title()
+        return True
+
+    def open_file(self, path: str) -> None:
+        self.open_files([path])
+
+    def save(self) -> bool:
+        if not self.engine.is_open:
+            return False
+        if not self.has_unsaved() and not self.engine.is_converted_source:
+            self.toast.show_text("Kaydedilecek değişiklik yok", 1500)
+            return True
+        src = self.engine.file_path
+        stem, ext = os.path.splitext(src)
+        try:
+            if self.engine.is_converted_source:
+                # Özgün .epub / görsel / .cbz / .cbr dosyasına ASLA dokunma; doğrudan _Cozumlu.pdf üret:
+                target_pdf = stem + (".pdf" if stem.endswith("_Cozumlu") else "_Cozumlu.pdf")
+                mode = self.engine.save_as(target_pdf, self.ink.burn)
+            elif stem.endswith("_Cozumlu"):
+                mode = self.engine.save(self.ink.burn)  # zaten çözümlü kopya
+            else:
+                dlg = SaveChoiceDialog(os.path.basename(stem) + "_Cozumlu.pdf", self)
+                if dlg.exec_() != dlg.Accepted or not dlg.choice:
+                    return False
+                if dlg.choice == "copy":
+                    mode = self.engine.save_as(stem + "_Cozumlu.pdf", self.ink.burn)
+                else:
+                    mode = self.engine.save(self.ink.burn)
+        except Exception as ex:  # noqa: BLE001
+            QMessageBox.critical(self, APP_NAME, "Kaydedilemedi:\n%s" % ex)
+            return False
+        self.ink.clear()
+        self.canvas.reload(min(self.canvas.page, self.engine.page_count - 1))
+        if self.drawer.isVisible():
+            self.drawer.refresh(self.canvas.page)
+        self.recent.touch(self.engine.file_path, self.engine.page_count, self.canvas.page + 1)
+        self.toast.show_text("Kaydedildi: %s" % {"incremental": "fark kaydı", "copy": os.path.basename(self.engine.file_path)}.get(mode, "tam kayıt"))
+        self._update_title()
+        return True
+
+    # ------------------------------------------------------------ sayfa düzenleme (Faz 3)
+    def _structure_done(self, page: int) -> None:
+        self.canvas.reload(page)
+        if self.drawer.isVisible():
+            self.drawer.refresh(self.canvas.page)
+        self._sync()
+        self._update_title()
+
+    def add_blank_page(self) -> None:
+        if not self.engine.is_open:
+            return
+        dlg = BlankPageDialog(self.canvas.page + 1, self._total(), self)
+        if dlg.exec_() != dlg.Accepted:
+            return
+        at = self.engine.insert_blank_pages(dlg.insert_at, dlg.kind, dlg.count)
+        self.ink.on_pages_inserted(at, dlg.count)
+        self._structure_done(at)
+        self.set_tool("pen")
+        self.toast.show_text("%d boş sayfa eklendi (Sayfa %d)" % (dlg.count, at + 1))
+
+    def add_pdf(self) -> None:
+        if not self.engine.is_open:
+            return
+        path, _ = QFileDialog.getOpenFileName(self, "Eklenecek PDF", "", "PDF Dosyaları (*.pdf)")
+        if not path:
+            return
+        try:
+            m = self.engine.pdf_page_count(path)
+        except Exception as ex:  # noqa: BLE001
+            QMessageBox.warning(self, APP_NAME, "PDF okunamadı:\n%s" % ex)
+            return
+        dlg = InsertPdfDialog(path, m, self.canvas.page + 1, self._total(), self)
+        if dlg.exec_() != dlg.Accepted:
+            return
+        try:
+            n = self.engine.insert_pdf_pages(path, dlg.insert_at, dlg.from_page, dlg.to_page)
+        except Exception as ex:  # noqa: BLE001
+            QMessageBox.warning(self, APP_NAME, "Eklenemedi:\n%s" % ex)
+            return
+        self.ink.on_pages_inserted(dlg.insert_at, n)
+        self._structure_done(dlg.insert_at)
+        self.toast.show_text("%d sayfa eklendi (Sayfa %d)" % (n, dlg.insert_at + 1))
+
+    def select_range(self) -> None:
+        dlg = RangeSelectDialog(self._total(), self)
+        if dlg.exec_() == dlg.Accepted:
+            self.drawer.select_range(dlg.start, dlg.end)
+
+    def _confirm(self, text: str) -> bool:
+        mb = QMessageBox(QMessageBox.Question, APP_NAME, text, parent=self)
+        yes = mb.addButton("Evet, Sil", QMessageBox.DestructiveRole)
+        mb.addButton("Vazgeç", QMessageBox.RejectRole)
+        mb.exec_()
+        return mb.clickedButton() is yes
+
+    def delete_page(self, i: int) -> None:
+        if self.engine.page_count <= 1:
+            QMessageBox.warning(self, APP_NAME, "Belgede en az 1 sayfa kalmalıdır.")
+            return
+        if self._confirm("Sayfa %d silinsin mi?" % (i + 1)):
+            self._do_delete([i])
+
+    def delete_pages_many(self, indices: list) -> None:
+        if len(set(indices)) >= self.engine.page_count:
+            QMessageBox.warning(self, APP_NAME, "Tüm sayfalar silinemez: belgede en az 1 sayfa kalmalıdır.")
+            return
+        if self._confirm("Seçilen %d sayfa silinsin mi?" % len(indices)):
+            self._do_delete(indices)
+
+    def _do_delete(self, indices) -> None:
+        idx = sorted(set(indices))
+        try:
+            self.engine.delete_pages(idx)
+        except ValueError as ex:
+            QMessageBox.warning(self, APP_NAME, str(ex))
+            return
+        self.ink.on_pages_deleted(set(idx))
+        self._structure_done(min(idx[0], self.engine.page_count - 1))
+        self.toast.show_text("%d sayfa silindi" % len(idx))
+
+    def rotate_page(self, i: int, deg: int) -> None:
+        sz = self.engine.get_page_size(i)
+        w, h = sz.width(), sz.height()
+        self.engine.rotate_page(i, deg)
+        self.ink.on_rotate(i, deg, w, h)
+        self._structure_done(i)
+
+    def move_page(self, i: int, dst: int) -> None:
+        if self.engine.move_page(i, dst):
+            self.ink.on_move(i, dst)
+            self._structure_done(dst)
+
+    # ------------------------------------------------------------ sürükle-bırak / kapanış
+    def dragEnterEvent(self, e) -> None:  # noqa: N802
+        if e.mimeData().hasUrls() and any(is_supported_path(u.toLocalFile()) for u in e.mimeData().urls()):
+            e.acceptProposedAction()
+
+    def dropEvent(self, e) -> None:  # noqa: N802
+        files = [u.toLocalFile() for u in e.mimeData().urls() if is_supported_path(u.toLocalFile())]
+        if not files:
+            return
+        if len(files) > 1 and all(is_image_path(f) for f in files):
+            self.open_files(files)
+        else:
+            self.open_file(files[0])
+
+    def maybe_show_first_run_setup(self, force: bool = False) -> bool:
+        """Linux ilk çalıştırmada masaüstü kısayolu ve varsayılan PDF okuyucu onay penceresini açar."""
+        if not force and os.environ.get("QT_QPA_PLATFORM") == "offscreen":
+            return False
+        qs = QSettings("Hafizoglu", "TahtaPDF")
+        done = str(qs.value(FirstRunSetupDialog.SETTINGS_KEY, "false")).lower() in ("true", "1")
+        if done and not force:
+            return False
+        dlg = FirstRunSetupDialog(self, settings=qs)
+        if dlg.exec_() == dlg.Accepted:
+            self.toast.show_text("TahtaPDF masaüstü ve PDF tercihleri uygulandı", 2600)
+            return True
+        return False
+
+    def closeEvent(self, e) -> None:  # noqa: N802
+        if self._confirm_unsaved():
+            self.engine.close()
+            e.accept()
+        else:
+            e.ignore()

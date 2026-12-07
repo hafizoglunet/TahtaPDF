@@ -1,0 +1,883 @@
+{
+  "app": "TahtaPDF",
+  "version": "1.3.0",
+  "generated": "2026-12-07",
+  "project_license": "AGPL-3.0-or-later",
+  "debian_base": "Debian 12 bookworm (Pardus 23 / ETAP 23)",
+  "python_components": [
+    {
+      "name": "PyMuPDF",
+      "version": "1.26.7",
+      "license": "AGPL-3.0 (Artifex; ticari lisans seçeneği de vardır)",
+      "location": "/opt/tahtapdf/vendor/ (fitz, pymupdf)",
+      "upstream": "https://github.com/pymupdf/PyMuPDF",
+      "source": "https://pypi.org/project/PyMuPDF/1.26.7/#files",
+      "license_files": [
+        "licenses/pymupdf/COPYING"
+      ],
+      "usage": "PDF açma, çizme, kaydetme (Python içinden doğrudan içe aktarılır)"
+    },
+    {
+      "name": "PyQt5",
+      "version": "5.15.11",
+      "license": "GPL-3.0 (Riverbank Computing; ticari lisans seçeneği de vardır)",
+      "location": "/opt/tahtapdf/vendor_qt/PyQt5/ (QtCore, QtGui, QtWidgets, QtDBus)",
+      "upstream": "https://www.riverbankcomputing.com/software/pyqt/",
+      "source": "https://pypi.org/project/PyQt5/5.15.11/#files",
+      "license_files": [
+        "licenses/GPL-3.0.txt"
+      ],
+      "usage": "Arayüz (Python içinden doğrudan içe aktarılır)"
+    },
+    {
+      "name": "PyQt5-sip",
+      "version": "12.20.1",
+      "license": "BSD-2-Clause",
+      "location": "/opt/tahtapdf/vendor_qt/PyQt5/sip.cpython-311-x86_64-linux-gnu.so",
+      "upstream": "https://www.riverbankcomputing.com/software/sip/",
+      "source": "https://pypi.org/project/PyQt5-sip/12.20.1/#files",
+      "license_files": [],
+      "usage": "PyQt5 C++ bağlama katmanı"
+    },
+    {
+      "name": "Qt 5 (PyQt5-Qt5 tekerleği)",
+      "version": "5.15.x (libQt5Core sürüm dizesi: 5.15.19)",
+      "license": "LGPL-3.0 (The Qt Company; GPL-2.0/GPL-3.0/ticari seçenekleri de vardır)",
+      "location": "/opt/tahtapdf/vendor_qt/PyQt5/Qt5/lib + plugins (paylaşımlı .so, dinamik bağlama)",
+      "upstream": "https://www.qt.io/",
+      "source": "https://download.qt.io/archive/qt/5.15/ ve https://pypi.org/project/PyQt5-Qt5/#files",
+      "license_files": [
+        "licenses/LGPL-3.0.txt",
+        "licenses/GPL-3.0.txt"
+      ],
+      "usage": "Qt çalışma zamanı kütüphaneleri; kullanıcı LD_LIBRARY_PATH ile kendi Qt kütüphanesini kullanabilir"
+    },
+    {
+      "name": "ICU (PyQt5-Qt5 içinde)",
+      "version": "56",
+      "license": "ICU License (Unicode, MIT tarzı)",
+      "location": "/opt/tahtapdf/vendor_qt/PyQt5/Qt5/lib/libicu*.so.56",
+      "upstream": "https://icu.unicode.org/",
+      "source": "https://github.com/unicode-org/icu/releases/tag/release-56-1",
+      "license_files": [],
+      "usage": "Qt Unicode desteği"
+    },
+    {
+      "name": "tessdata_fast (tur, eng, osd)",
+      "version": "main dalı (4.1.0 modelleri)",
+      "license": "Apache-2.0",
+      "location": "/opt/tahtapdf/ocr/tessdata/",
+      "upstream": "https://github.com/tesseract-ocr/tessdata_fast",
+      "source": "https://github.com/tesseract-ocr/tessdata_fast",
+      "license_files": [
+        "licenses/tessdata_fast/LICENSE",
+        "licenses/Apache-2.0.txt"
+      ],
+      "usage": "Türkçe / İngilizce OCR dil modelleri (veri dosyası)"
+    }
+  ],
+  "debian_components": [
+    {
+      "debian_package": "libarchive13",
+      "version": "3.6.2-1+deb12u4",
+      "source_package": "libarchive",
+      "source_version": "3.6.2-1+deb12u4",
+      "homepage": "https://www.libarchive.org/",
+      "files": [
+        "/opt/tahtapdf/ocr/lib/libarchive.so.13"
+      ],
+      "license_summary": "BSD-2-clause, Apache-2.0, BSD-4-clause-UCB, BSD-2-clause and BSD-1-clause-UCB, Expat, Apache-2.0 or CC0-1.0 or OpenSSL+SSLeay, BSD-2-clause and BSD-124-clause-UCB, PD ...",
+      "copyright_file": "licenses/debian/libarchive13.copyright",
+      "copyright_taken_from": "libarchive13",
+      "binary_identical_to_debian": true,
+      "binary_deb_url": "https://deb.debian.org/debian/pool/main/liba/libarchive/libarchive13_3.6.2-1+deb12u4_amd64.deb",
+      "corresponding_source": "https://snapshot.debian.org/package/libarchive/3.6.2-1+deb12u4/"
+    },
+    {
+      "debian_package": "libbrotli1",
+      "version": "1.0.9-2+b6",
+      "source_package": "brotli",
+      "source_version": "1.0.9-2",
+      "homepage": "https://github.com/google/brotli",
+      "files": [
+        "/opt/tahtapdf/ocr/lib/libbrotlicommon.so.1",
+        "/opt/tahtapdf/ocr/lib/libbrotlidec.so.1"
+      ],
+      "license_summary": "MIT",
+      "copyright_file": "licenses/debian/libbrotli1.copyright",
+      "copyright_taken_from": "libbrotli1",
+      "binary_identical_to_debian": true,
+      "binary_deb_url": "https://deb.debian.org/debian/pool/main/b/brotli/libbrotli1_1.0.9-2+b6_amd64.deb",
+      "corresponding_source": "https://snapshot.debian.org/package/brotli/1.0.9-2/"
+    },
+    {
+      "debian_package": "libcurl4",
+      "version": "7.88.1-10+deb12u15",
+      "source_package": "curl",
+      "source_version": "7.88.1-10+deb12u15",
+      "homepage": "https://curl.se/",
+      "files": [
+        "/opt/tahtapdf/ocr/lib/libcurl.so.4"
+      ],
+      "license_summary": "curl, OLDAP-2.8, ISC, GPL-2+ with Autoconf-data exception, GPL-3+ with Autoconf-data exception, GPL-2+ with Libtool exception, BSD-3-clause, BSD-4-Clause-UC ...",
+      "copyright_file": "licenses/debian/libcurl4.copyright",
+      "copyright_taken_from": "libcurl4",
+      "binary_identical_to_debian": true,
+      "binary_deb_url": "https://deb.debian.org/debian/pool/main/c/curl/libcurl4_7.88.1-10+deb12u15_amd64.deb",
+      "corresponding_source": "https://snapshot.debian.org/package/curl/7.88.1-10+deb12u15/"
+    },
+    {
+      "debian_package": "libdeflate0",
+      "version": "1.14-1",
+      "source_package": "libdeflate",
+      "source_version": "1.14-1",
+      "homepage": "https://github.com/ebiggers/libdeflate",
+      "files": [
+        "/opt/tahtapdf/ocr/lib/libdeflate.so.0"
+      ],
+      "license_summary": "Expat",
+      "copyright_file": "licenses/debian/libdeflate0.copyright",
+      "copyright_taken_from": "libdeflate0",
+      "binary_identical_to_debian": true,
+      "binary_deb_url": "https://deb.debian.org/debian/pool/main/libd/libdeflate/libdeflate0_1.14-1_amd64.deb",
+      "corresponding_source": "https://snapshot.debian.org/package/libdeflate/1.14-1/"
+    },
+    {
+      "debian_package": "libffi8",
+      "version": "3.4.4-1",
+      "source_package": "libffi",
+      "source_version": "3.4.4-1",
+      "homepage": "https://sourceware.org/libffi/",
+      "files": [
+        "/opt/tahtapdf/ocr/lib/libffi.so.8"
+      ],
+      "license_summary": "Expat, X11, GPL-2+, GPL-3+, MPL-1.1 or GPL-2+ or LGPL-2.1+, public-domain, GPL",
+      "copyright_file": "licenses/debian/libffi8.copyright",
+      "copyright_taken_from": "libffi8",
+      "binary_identical_to_debian": true,
+      "binary_deb_url": "https://deb.debian.org/debian/pool/main/libf/libffi/libffi8_3.4.4-1_amd64.deb",
+      "corresponding_source": "https://snapshot.debian.org/package/libffi/3.4.4-1/"
+    },
+    {
+      "debian_package": "libgif7",
+      "version": "5.2.1-2.5+deb12u1",
+      "source_package": "giflib",
+      "source_version": "5.2.1-2.5+deb12u1",
+      "homepage": "http://giflib.sourceforge.net/",
+      "files": [
+        "/opt/tahtapdf/ocr/lib/libgif.so.7"
+      ],
+      "license_summary": "MIT, ISC",
+      "copyright_file": "licenses/debian/libgif7.copyright",
+      "copyright_taken_from": "libgif7",
+      "binary_identical_to_debian": true,
+      "binary_deb_url": "https://deb.debian.org/debian/pool/main/g/giflib/libgif7_5.2.1-2.5+deb12u1_amd64.deb",
+      "corresponding_source": "https://snapshot.debian.org/package/giflib/5.2.1-2.5+deb12u1/"
+    },
+    {
+      "debian_package": "libgmp10",
+      "version": "2:6.2.1+dfsg1-1.1",
+      "source_package": "gmp",
+      "source_version": "2:6.2.1+dfsg1-1.1",
+      "homepage": "https://gmplib.org/",
+      "files": [
+        "/opt/tahtapdf/ocr/lib/libgmp.so.10"
+      ],
+      "license_summary": "GPL-2+ or LGPL-3+, GPL-3+, GPL-3+ with Bison exception, GPL-2+, LGPL-3+",
+      "copyright_file": "licenses/debian/libgmp10.copyright",
+      "copyright_taken_from": "libgmp10",
+      "binary_identical_to_debian": true,
+      "binary_deb_url": "https://deb.debian.org/debian/pool/main/g/gmp/libgmp10_6.2.1+dfsg1-1.1_amd64.deb",
+      "corresponding_source": "https://snapshot.debian.org/package/gmp/2:6.2.1+dfsg1-1.1/"
+    },
+    {
+      "debian_package": "libgnutls30",
+      "version": "3.7.9-2+deb12u7",
+      "source_package": "gnutls28",
+      "source_version": "3.7.9-2+deb12u7",
+      "homepage": "https://www.gnutls.org/",
+      "files": [
+        "/opt/tahtapdf/ocr/lib/libgnutls.so.30"
+      ],
+      "license_summary": "The main library is licensed under GNU Lesser, CC0 license, Expat, Apache-2.0, LGPLv3+_or_GPLv2+, LGPLv2.1+, GPLv3+, BSD-3-Clause",
+      "copyright_file": "licenses/debian/libgnutls30.copyright",
+      "copyright_taken_from": "libgnutls30",
+      "binary_identical_to_debian": true,
+      "binary_deb_url": "https://deb.debian.org/debian/pool/main/g/gnutls28/libgnutls30_3.7.9-2+deb12u7_amd64.deb",
+      "corresponding_source": "https://snapshot.debian.org/package/gnutls28/3.7.9-2+deb12u7/"
+    },
+    {
+      "debian_package": "libgomp1",
+      "version": "12.2.0-14+deb12u1",
+      "source_package": "gcc-12",
+      "source_version": "12.2.0-14+deb12u1",
+      "homepage": "http://gcc.gnu.org/",
+      "files": [
+        "/opt/tahtapdf/ocr/lib/libgomp.so.1"
+      ],
+      "license_summary": "GPL-3+ with GCC Runtime Library Exception 3.1",
+      "copyright_file": "licenses/debian/libgomp1.copyright",
+      "copyright_taken_from": "gcc-12-base",
+      "binary_identical_to_debian": true,
+      "binary_deb_url": "https://deb.debian.org/debian/pool/main/g/gcc-12/libgomp1_12.2.0-14+deb12u1_amd64.deb",
+      "corresponding_source": "https://snapshot.debian.org/package/gcc-12/12.2.0-14+deb12u1/"
+    },
+    {
+      "debian_package": "libhogweed6",
+      "version": "3.8.1-2",
+      "source_package": "nettle",
+      "source_version": "3.8.1-2",
+      "homepage": "http://www.lysator.liu.se/~nisse/nettle/",
+      "files": [
+        "/opt/tahtapdf/ocr/lib/libhogweed.so.6"
+      ],
+      "license_summary": "LGPL-3+ or GPL-2+, LGPL-2+, Expat, GPL-3+, GPL-2+, GPL-3+ with Autoconf exception, public-domain, GPL-2 ...",
+      "copyright_file": "licenses/debian/libhogweed6.copyright",
+      "copyright_taken_from": "libhogweed6",
+      "binary_identical_to_debian": true,
+      "binary_deb_url": "https://deb.debian.org/debian/pool/main/n/nettle/libhogweed6_3.8.1-2_amd64.deb",
+      "corresponding_source": "https://snapshot.debian.org/package/nettle/3.8.1-2/"
+    },
+    {
+      "debian_package": "libice6",
+      "version": "2:1.0.10-1",
+      "source_package": "libice",
+      "source_version": "2:1.0.10-1",
+      "homepage": "",
+      "files": [
+        "/opt/tahtapdf/vendor_qt/xcb_libs/libICE.so.6.3.0"
+      ],
+      "license_summary": "MIT/X11",
+      "copyright_file": "licenses/debian/libice6.copyright",
+      "copyright_taken_from": "libice6",
+      "binary_identical_to_debian": true,
+      "binary_deb_url": "https://deb.debian.org/debian/pool/main/libi/libice/libice6_1.0.10-1_amd64.deb",
+      "corresponding_source": "https://snapshot.debian.org/package/libice/2:1.0.10-1/"
+    },
+    {
+      "debian_package": "libidn2-0",
+      "version": "2.3.3-1+b1",
+      "source_package": "libidn2",
+      "source_version": "2.3.3-1",
+      "homepage": "https://www.gnu.org/software/libidn/#libidn2",
+      "files": [
+        "/opt/tahtapdf/ocr/lib/libidn2.so.0"
+      ],
+      "license_summary": "GPL-3+, LGPL-3+ or GPL-2+, Unicode, GPL-2+, LGPL-3+",
+      "copyright_file": "licenses/debian/libidn2-0.copyright",
+      "copyright_taken_from": "libidn2-0",
+      "binary_identical_to_debian": true,
+      "binary_deb_url": "https://deb.debian.org/debian/pool/main/libi/libidn2/libidn2-0_2.3.3-1+b1_amd64.deb",
+      "corresponding_source": "https://snapshot.debian.org/package/libidn2/2.3.3-1/"
+    },
+    {
+      "debian_package": "libjbig0",
+      "version": "2.1-6.1",
+      "source_package": "jbigkit",
+      "source_version": "2.1-6.1",
+      "homepage": "http://www.cl.cam.ac.uk/~mgk25/jbigkit/",
+      "files": [
+        "/opt/tahtapdf/ocr/lib/libjbig.so.0"
+      ],
+      "license_summary": "GPL-2+",
+      "copyright_file": "licenses/debian/libjbig0.copyright",
+      "copyright_taken_from": "libjbig0",
+      "binary_identical_to_debian": true,
+      "binary_deb_url": "https://deb.debian.org/debian/pool/main/j/jbigkit/libjbig0_2.1-6.1_amd64.deb",
+      "corresponding_source": "https://snapshot.debian.org/package/jbigkit/2.1-6.1/"
+    },
+    {
+      "debian_package": "libldap-2.5-0",
+      "version": "2.5.13+dfsg-5",
+      "source_package": "openldap",
+      "source_version": "2.5.13+dfsg-5",
+      "homepage": "https://www.openldap.org/",
+      "files": [
+        "/opt/tahtapdf/ocr/lib/liblber-2.5.so.0",
+        "/opt/tahtapdf/ocr/lib/libldap-2.5.so.0"
+      ],
+      "license_summary": "OpenLDAP-2.8, FSF-unlimited and GPL-2+ with Autoconf exception, GPL-3+ with Autoconf exception, FSF-unlimited, GPL-2+ with Libtool exception and GPL-3+ with Libtool exception and GPL-3+, GPL-2+ with Autoconf exception, GPL-2+, OpenLDAP-2.8 and UMich and F5 ...",
+      "copyright_file": "licenses/debian/libldap-2.5-0.copyright",
+      "copyright_taken_from": "libldap-2.5-0",
+      "binary_identical_to_debian": true,
+      "binary_deb_url": "https://deb.debian.org/debian/pool/main/o/openldap/libldap-2.5-0_2.5.13+dfsg-5_amd64.deb",
+      "corresponding_source": "https://snapshot.debian.org/package/openldap/2.5.13+dfsg-5/"
+    },
+    {
+      "debian_package": "liblept5",
+      "version": "1.82.0-3+b3",
+      "source_package": "leptonlib",
+      "source_version": "1.82.0-3",
+      "homepage": "http://www.leptonica.org",
+      "files": [
+        "/opt/tahtapdf/ocr/lib/liblept.so.5"
+      ],
+      "license_summary": "BSD-2-Clause benzeri Leptonica lisansı",
+      "copyright_file": "licenses/debian/liblept5.copyright",
+      "copyright_taken_from": "liblept5",
+      "binary_identical_to_debian": true,
+      "binary_deb_url": "https://deb.debian.org/debian/pool/main/l/leptonlib/liblept5_1.82.0-3+b3_amd64.deb",
+      "corresponding_source": "https://snapshot.debian.org/package/leptonlib/1.82.0-3/"
+    },
+    {
+      "debian_package": "liblerc4",
+      "version": "4.0.0+ds-2",
+      "source_package": "lerc",
+      "source_version": "4.0.0+ds-2",
+      "homepage": "https://github.com/Esri/lerc",
+      "files": [
+        "/opt/tahtapdf/ocr/lib/libLerc.so.4"
+      ],
+      "license_summary": "Apache-2.0",
+      "copyright_file": "licenses/debian/liblerc4.copyright",
+      "copyright_taken_from": "liblerc4",
+      "binary_identical_to_debian": true,
+      "binary_deb_url": "https://deb.debian.org/debian/pool/main/l/lerc/liblerc4_4.0.0+ds-2_amd64.deb",
+      "corresponding_source": "https://snapshot.debian.org/package/lerc/4.0.0+ds-2/"
+    },
+    {
+      "debian_package": "libnettle8",
+      "version": "3.8.1-2",
+      "source_package": "nettle",
+      "source_version": "3.8.1-2",
+      "homepage": "http://www.lysator.liu.se/~nisse/nettle/",
+      "files": [
+        "/opt/tahtapdf/ocr/lib/libnettle.so.8"
+      ],
+      "license_summary": "LGPL-3+ or GPL-2+, LGPL-2+, Expat, GPL-3+, GPL-2+, GPL-3+ with Autoconf exception, public-domain, GPL-2 ...",
+      "copyright_file": "licenses/debian/libnettle8.copyright",
+      "copyright_taken_from": "libnettle8",
+      "binary_identical_to_debian": true,
+      "binary_deb_url": "https://deb.debian.org/debian/pool/main/n/nettle/libnettle8_3.8.1-2_amd64.deb",
+      "corresponding_source": "https://snapshot.debian.org/package/nettle/3.8.1-2/"
+    },
+    {
+      "debian_package": "libnghttp2-14",
+      "version": "1.52.0-1+deb12u3",
+      "source_package": "nghttp2",
+      "source_version": "1.52.0-1+deb12u3",
+      "homepage": "https://nghttp2.org/",
+      "files": [
+        "/opt/tahtapdf/ocr/lib/libnghttp2.so.14"
+      ],
+      "license_summary": "Expat, all-permissive, GPL-3+ with autoconf exception, MIT, BSD-2-clause",
+      "copyright_file": "licenses/debian/libnghttp2-14.copyright",
+      "copyright_taken_from": "libnghttp2-14",
+      "binary_identical_to_debian": true,
+      "binary_deb_url": "https://deb.debian.org/debian/pool/main/n/nghttp2/libnghttp2-14_1.52.0-1+deb12u3_amd64.deb",
+      "corresponding_source": "https://snapshot.debian.org/package/nghttp2/1.52.0-1+deb12u3/"
+    },
+    {
+      "debian_package": "libopenjp2-7",
+      "version": "2.5.0-2+deb12u3",
+      "source_package": "openjpeg2",
+      "source_version": "2.5.0-2+deb12u3",
+      "homepage": "https://www.openjpeg.org",
+      "files": [
+        "/opt/tahtapdf/ocr/lib/libopenjp2.so.7"
+      ],
+      "license_summary": "BSD-2, MIT, BSD-3, public-domain, LIBPNG, ZLIB, LIBTIFF, LIBTIFF-PIXAR ...",
+      "copyright_file": "licenses/debian/libopenjp2-7.copyright",
+      "copyright_taken_from": "libopenjp2-7",
+      "binary_identical_to_debian": true,
+      "binary_deb_url": "https://deb.debian.org/debian/pool/main/o/openjpeg2/libopenjp2-7_2.5.0-2+deb12u3_amd64.deb",
+      "corresponding_source": "https://snapshot.debian.org/package/openjpeg2/2.5.0-2+deb12u3/"
+    },
+    {
+      "debian_package": "libp11-kit0",
+      "version": "0.24.1-2",
+      "source_package": "p11-kit",
+      "source_version": "0.24.1-2",
+      "homepage": "https://p11-glue.github.io/p11-glue/p11-kit.html",
+      "files": [
+        "/opt/tahtapdf/ocr/lib/libp11-kit.so.0"
+      ],
+      "license_summary": "BSD-3-Clause, permissive-like-automake-output, ISC, ISC+IBM, LGPL-2.1+, Apache-2.0, same-as-rest-of-p11kit",
+      "copyright_file": "licenses/debian/libp11-kit0.copyright",
+      "copyright_taken_from": "libp11-kit0",
+      "binary_identical_to_debian": true,
+      "binary_deb_url": "https://deb.debian.org/debian/pool/main/p/p11-kit/libp11-kit0_0.24.1-2_amd64.deb",
+      "corresponding_source": "https://snapshot.debian.org/package/p11-kit/0.24.1-2/"
+    },
+    {
+      "debian_package": "libpsl5",
+      "version": "0.21.2-1",
+      "source_package": "libpsl",
+      "source_version": "0.21.2-1",
+      "homepage": "https://github.com/rockdaboot/libpsl",
+      "files": [
+        "/opt/tahtapdf/ocr/lib/libpsl.so.5"
+      ],
+      "license_summary": "MIT, gnulib, Chromium",
+      "copyright_file": "licenses/debian/libpsl5.copyright",
+      "copyright_taken_from": "libpsl5",
+      "binary_identical_to_debian": true,
+      "binary_deb_url": "https://deb.debian.org/debian/pool/main/libp/libpsl/libpsl5_0.21.2-1_amd64.deb",
+      "corresponding_source": "https://snapshot.debian.org/package/libpsl/0.21.2-1/"
+    },
+    {
+      "debian_package": "librtmp1",
+      "version": "2.4+20151223.gitfa8646d.1-2+b2",
+      "source_package": "rtmpdump",
+      "source_version": "2.4+20151223.gitfa8646d.1-2",
+      "homepage": "http://rtmpdump.mplayerhq.hu/",
+      "files": [
+        "/opt/tahtapdf/ocr/lib/librtmp.so.1"
+      ],
+      "license_summary": "LGPL-2.1+",
+      "copyright_file": "licenses/debian/librtmp1.copyright",
+      "copyright_taken_from": "librtmp1",
+      "binary_identical_to_debian": true,
+      "binary_deb_url": "https://deb.debian.org/debian/pool/main/r/rtmpdump/librtmp1_2.4+20151223.gitfa8646d.1-2+b2_amd64.deb",
+      "corresponding_source": "https://snapshot.debian.org/package/rtmpdump/2.4+20151223.gitfa8646d.1-2/"
+    },
+    {
+      "debian_package": "libsasl2-2",
+      "version": "2.1.28+dfsg-10",
+      "source_package": "cyrus-sasl2",
+      "source_version": "2.1.28+dfsg-10",
+      "homepage": "https://www.cyrusimap.org/sasl/",
+      "files": [
+        "/opt/tahtapdf/ocr/lib/libsasl2.so.2"
+      ],
+      "license_summary": "BSD-4-clause, OpenSSL and SSLeay, BSD-3-clause, BSD-2-clause, GPL-3+, GPL-3, BSD-4-clause-UC, RSA-MD ...",
+      "copyright_file": "licenses/debian/libsasl2-2.copyright",
+      "copyright_taken_from": "libsasl2-2",
+      "binary_identical_to_debian": true,
+      "binary_deb_url": "https://deb.debian.org/debian/pool/main/c/cyrus-sasl2/libsasl2-2_2.1.28+dfsg-10_amd64.deb",
+      "corresponding_source": "https://snapshot.debian.org/package/cyrus-sasl2/2.1.28+dfsg-10/"
+    },
+    {
+      "debian_package": "libsm6",
+      "version": "2:1.2.3-1",
+      "source_package": "libsm",
+      "source_version": "2:1.2.3-1",
+      "homepage": "https://www.x.org",
+      "files": [
+        "/opt/tahtapdf/vendor_qt/xcb_libs/libSM.so.6.0.1"
+      ],
+      "license_summary": "MIT/X11",
+      "copyright_file": "licenses/debian/libsm6.copyright",
+      "copyright_taken_from": "libsm6",
+      "binary_identical_to_debian": true,
+      "binary_deb_url": "https://deb.debian.org/debian/pool/main/libs/libsm/libsm6_1.2.3-1_amd64.deb",
+      "corresponding_source": "https://snapshot.debian.org/package/libsm/2:1.2.3-1/"
+    },
+    {
+      "debian_package": "libssh2-1",
+      "version": "1.10.0-3+b1",
+      "source_package": "libssh2",
+      "source_version": "1.10.0-3",
+      "homepage": "https://libssh2.org/",
+      "files": [
+        "/opt/tahtapdf/ocr/lib/libssh2.so.1"
+      ],
+      "license_summary": "BSD3",
+      "copyright_file": "licenses/debian/libssh2-1.copyright",
+      "copyright_taken_from": "libssh2-1",
+      "binary_identical_to_debian": true,
+      "binary_deb_url": "https://deb.debian.org/debian/pool/main/libs/libssh2/libssh2-1_1.10.0-3+b1_amd64.deb",
+      "corresponding_source": "https://snapshot.debian.org/package/libssh2/1.10.0-3/"
+    },
+    {
+      "debian_package": "libtasn1-6",
+      "version": "4.19.0-2+deb12u1",
+      "source_package": "libtasn1-6",
+      "source_version": "4.19.0-2+deb12u1",
+      "homepage": "https://www.gnu.org/software/libtasn1/",
+      "files": [
+        "/opt/tahtapdf/ocr/lib/libtasn1.so.6"
+      ],
+      "license_summary": "LGPL-2.1+",
+      "copyright_file": "licenses/debian/libtasn1-6.copyright",
+      "copyright_taken_from": "libtasn1-6",
+      "binary_identical_to_debian": true,
+      "binary_deb_url": "https://deb.debian.org/debian/pool/main/libt/libtasn1-6/libtasn1-6_4.19.0-2+deb12u1_amd64.deb",
+      "corresponding_source": "https://snapshot.debian.org/package/libtasn1-6/4.19.0-2+deb12u1/"
+    },
+    {
+      "debian_package": "libtesseract5",
+      "version": "5.3.0-2",
+      "source_package": "tesseract",
+      "source_version": "5.3.0-2",
+      "homepage": "https://github.com/tesseract-ocr/",
+      "files": [
+        "/opt/tahtapdf/ocr/lib/libtesseract.so.5"
+      ],
+      "license_summary": "Apache-2.0",
+      "copyright_file": "licenses/debian/libtesseract5.copyright",
+      "copyright_taken_from": "libtesseract5",
+      "binary_identical_to_debian": true,
+      "binary_deb_url": "https://deb.debian.org/debian/pool/main/t/tesseract/libtesseract5_5.3.0-2_amd64.deb",
+      "corresponding_source": "https://snapshot.debian.org/package/tesseract/5.3.0-2/"
+    },
+    {
+      "debian_package": "libtiff6",
+      "version": "4.5.0-6+deb12u4",
+      "source_package": "tiff",
+      "source_version": "4.5.0-6+deb12u4",
+      "homepage": "https://libtiff.gitlab.io/libtiff/",
+      "files": [
+        "/opt/tahtapdf/ocr/lib/libtiff.so.6"
+      ],
+      "license_summary": "Hylafax",
+      "copyright_file": "licenses/debian/libtiff6.copyright",
+      "copyright_taken_from": "libtiff6",
+      "binary_identical_to_debian": true,
+      "binary_deb_url": "https://deb.debian.org/debian/pool/main/t/tiff/libtiff6_4.5.0-6+deb12u4_amd64.deb",
+      "corresponding_source": "https://snapshot.debian.org/package/tiff/4.5.0-6+deb12u4/"
+    },
+    {
+      "debian_package": "libunistring2",
+      "version": "1.0-2",
+      "source_package": "libunistring",
+      "source_version": "1.0-2",
+      "homepage": "https://www.gnu.org/software/libunistring/",
+      "files": [
+        "/opt/tahtapdf/ocr/lib/libunistring.so.2"
+      ],
+      "license_summary": "LGPL-3+ or GPL-2+, FreeSoftware, GPL-3+ or GFDL-1.2+, GPL-3+, GPL-2+, GPL-2+ with distribution exception, MIT, LGPL-3+ ...",
+      "copyright_file": "licenses/debian/libunistring2.copyright",
+      "copyright_taken_from": "libunistring2",
+      "binary_identical_to_debian": true,
+      "binary_deb_url": "https://deb.debian.org/debian/pool/main/libu/libunistring/libunistring2_1.0-2_amd64.deb",
+      "corresponding_source": "https://snapshot.debian.org/package/libunistring/1.0-2/"
+    },
+    {
+      "debian_package": "libwebp7",
+      "version": "1.2.4-0.2+deb12u1",
+      "source_package": "libwebp",
+      "source_version": "1.2.4-0.2+deb12u1",
+      "homepage": "https://developers.google.com/speed/webp/",
+      "files": [
+        "/opt/tahtapdf/ocr/lib/libwebp.so.7"
+      ],
+      "license_summary": "BSD-3-Clause",
+      "copyright_file": "licenses/debian/libwebp7.copyright",
+      "copyright_taken_from": "libwebp7",
+      "binary_identical_to_debian": true,
+      "binary_deb_url": "https://deb.debian.org/debian/pool/main/libw/libwebp/libwebp7_1.2.4-0.2+deb12u1_amd64.deb",
+      "corresponding_source": "https://snapshot.debian.org/package/libwebp/1.2.4-0.2+deb12u1/"
+    },
+    {
+      "debian_package": "libwebpmux3",
+      "version": "1.2.4-0.2+deb12u1",
+      "source_package": "libwebp",
+      "source_version": "1.2.4-0.2+deb12u1",
+      "homepage": "https://developers.google.com/speed/webp/",
+      "files": [
+        "/opt/tahtapdf/ocr/lib/libwebpmux.so.3"
+      ],
+      "license_summary": "BSD-3-Clause",
+      "copyright_file": "licenses/debian/libwebpmux3.copyright",
+      "copyright_taken_from": "libwebpmux3",
+      "binary_identical_to_debian": true,
+      "binary_deb_url": "https://deb.debian.org/debian/pool/main/libw/libwebp/libwebpmux3_1.2.4-0.2+deb12u1_amd64.deb",
+      "corresponding_source": "https://snapshot.debian.org/package/libwebp/1.2.4-0.2+deb12u1/"
+    },
+    {
+      "debian_package": "libx11-xcb1",
+      "version": "2:1.8.4-2+deb12u2",
+      "source_package": "libx11",
+      "source_version": "2:1.8.4-2+deb12u2",
+      "homepage": "",
+      "files": [
+        "/opt/tahtapdf/vendor_qt/xcb_libs/libX11-xcb.so.1.0.0"
+      ],
+      "license_summary": "MIT/X11",
+      "copyright_file": "licenses/debian/libx11-xcb1.copyright",
+      "copyright_taken_from": "libx11-xcb1",
+      "binary_identical_to_debian": true,
+      "binary_deb_url": "https://deb.debian.org/debian/pool/main/libx/libx11/libx11-xcb1_1.8.4-2+deb12u2_amd64.deb",
+      "corresponding_source": "https://snapshot.debian.org/package/libx11/2:1.8.4-2+deb12u2/"
+    },
+    {
+      "debian_package": "libxcb-cursor0",
+      "version": "0.1.4-1",
+      "source_package": "xcb-util-cursor",
+      "source_version": "0.1.4-1",
+      "homepage": "http://xcb.freedesktop.org/",
+      "files": [
+        "/opt/tahtapdf/vendor_qt/xcb_libs/libxcb-cursor.so.0.0.0"
+      ],
+      "license_summary": "MIT/X",
+      "copyright_file": "licenses/debian/libxcb-cursor0.copyright",
+      "copyright_taken_from": "libxcb-cursor0",
+      "binary_identical_to_debian": true,
+      "binary_deb_url": "https://deb.debian.org/debian/pool/main/x/xcb-util-cursor/libxcb-cursor0_0.1.4-1_amd64.deb",
+      "corresponding_source": "https://snapshot.debian.org/package/xcb-util-cursor/0.1.4-1/"
+    },
+    {
+      "debian_package": "libxcb-icccm4",
+      "version": "0.4.1-1.1",
+      "source_package": "xcb-util-wm",
+      "source_version": "0.4.1-1.1",
+      "homepage": "https://xcb.freedesktop.org",
+      "files": [
+        "/opt/tahtapdf/vendor_qt/xcb_libs/libxcb-icccm.so.4.0.0"
+      ],
+      "license_summary": "MIT/X Consortium License, GPL-2+",
+      "copyright_file": "licenses/debian/libxcb-icccm4.copyright",
+      "copyright_taken_from": "libxcb-icccm4",
+      "binary_identical_to_debian": true,
+      "binary_deb_url": "https://deb.debian.org/debian/pool/main/x/xcb-util-wm/libxcb-icccm4_0.4.1-1.1_amd64.deb",
+      "corresponding_source": "https://snapshot.debian.org/package/xcb-util-wm/0.4.1-1.1/"
+    },
+    {
+      "debian_package": "libxcb-image0",
+      "version": "0.4.0-2",
+      "source_package": "xcb-util-image",
+      "source_version": "0.4.0-2",
+      "homepage": "https://xcb.freedesktop.org",
+      "files": [
+        "/opt/tahtapdf/vendor_qt/xcb_libs/libxcb-image.so.0.0.0"
+      ],
+      "license_summary": "MIT/X11, GPL-2+",
+      "copyright_file": "licenses/debian/libxcb-image0.copyright",
+      "copyright_taken_from": "libxcb-image0",
+      "binary_identical_to_debian": true,
+      "binary_deb_url": "https://deb.debian.org/debian/pool/main/x/xcb-util-image/libxcb-image0_0.4.0-2_amd64.deb",
+      "corresponding_source": "https://snapshot.debian.org/package/xcb-util-image/0.4.0-2/"
+    },
+    {
+      "debian_package": "libxcb-keysyms1",
+      "version": "0.4.0-1+b2",
+      "source_package": "xcb-util-keysyms",
+      "source_version": "0.4.0-1",
+      "homepage": "http://xcb.freedesktop.org",
+      "files": [
+        "/opt/tahtapdf/vendor_qt/xcb_libs/libxcb-keysyms.so.1.0.0"
+      ],
+      "license_summary": "MIT/X11, GPL-2+",
+      "copyright_file": "licenses/debian/libxcb-keysyms1.copyright",
+      "copyright_taken_from": "libxcb-keysyms1",
+      "binary_identical_to_debian": true,
+      "binary_deb_url": "https://deb.debian.org/debian/pool/main/x/xcb-util-keysyms/libxcb-keysyms1_0.4.0-1+b2_amd64.deb",
+      "corresponding_source": "https://snapshot.debian.org/package/xcb-util-keysyms/0.4.0-1/"
+    },
+    {
+      "debian_package": "libxcb-randr0",
+      "version": "1.15-1",
+      "source_package": "libxcb",
+      "source_version": "1.15-1",
+      "homepage": "https://xcb.freedesktop.org",
+      "files": [
+        "/opt/tahtapdf/vendor_qt/xcb_libs/libxcb-randr.so.0.1.0"
+      ],
+      "license_summary": "MIT/X11",
+      "copyright_file": "licenses/debian/libxcb-randr0.copyright",
+      "copyright_taken_from": "libxcb-randr0",
+      "binary_identical_to_debian": true,
+      "binary_deb_url": "https://deb.debian.org/debian/pool/main/libx/libxcb/libxcb-randr0_1.15-1_amd64.deb",
+      "corresponding_source": "https://snapshot.debian.org/package/libxcb/1.15-1/"
+    },
+    {
+      "debian_package": "libxcb-render-util0",
+      "version": "0.3.9-1+b1",
+      "source_package": "xcb-util-renderutil",
+      "source_version": "0.3.9-1",
+      "homepage": "http://xcb.freedesktop.org",
+      "files": [
+        "/opt/tahtapdf/vendor_qt/xcb_libs/libxcb-render-util.so.0.0.0"
+      ],
+      "license_summary": "MIT/X Consortium License, GPL-2+",
+      "copyright_file": "licenses/debian/libxcb-render-util0.copyright",
+      "copyright_taken_from": "libxcb-render-util0",
+      "binary_identical_to_debian": true,
+      "binary_deb_url": "https://deb.debian.org/debian/pool/main/x/xcb-util-renderutil/libxcb-render-util0_0.3.9-1+b1_amd64.deb",
+      "corresponding_source": "https://snapshot.debian.org/package/xcb-util-renderutil/0.3.9-1/"
+    },
+    {
+      "debian_package": "libxcb-render0",
+      "version": "1.15-1",
+      "source_package": "libxcb",
+      "source_version": "1.15-1",
+      "homepage": "https://xcb.freedesktop.org",
+      "files": [
+        "/opt/tahtapdf/vendor_qt/xcb_libs/libxcb-render.so.0.0.0"
+      ],
+      "license_summary": "MIT/X11",
+      "copyright_file": "licenses/debian/libxcb-render0.copyright",
+      "copyright_taken_from": "libxcb-render0",
+      "binary_identical_to_debian": true,
+      "binary_deb_url": "https://deb.debian.org/debian/pool/main/libx/libxcb/libxcb-render0_1.15-1_amd64.deb",
+      "corresponding_source": "https://snapshot.debian.org/package/libxcb/1.15-1/"
+    },
+    {
+      "debian_package": "libxcb-shape0",
+      "version": "1.15-1",
+      "source_package": "libxcb",
+      "source_version": "1.15-1",
+      "homepage": "https://xcb.freedesktop.org",
+      "files": [
+        "/opt/tahtapdf/vendor_qt/xcb_libs/libxcb-shape.so.0.0.0"
+      ],
+      "license_summary": "MIT/X11",
+      "copyright_file": "licenses/debian/libxcb-shape0.copyright",
+      "copyright_taken_from": "libxcb-shape0",
+      "binary_identical_to_debian": true,
+      "binary_deb_url": "https://deb.debian.org/debian/pool/main/libx/libxcb/libxcb-shape0_1.15-1_amd64.deb",
+      "corresponding_source": "https://snapshot.debian.org/package/libxcb/1.15-1/"
+    },
+    {
+      "debian_package": "libxcb-shm0",
+      "version": "1.15-1",
+      "source_package": "libxcb",
+      "source_version": "1.15-1",
+      "homepage": "https://xcb.freedesktop.org",
+      "files": [
+        "/opt/tahtapdf/vendor_qt/xcb_libs/libxcb-shm.so.0.0.0"
+      ],
+      "license_summary": "MIT/X11",
+      "copyright_file": "licenses/debian/libxcb-shm0.copyright",
+      "copyright_taken_from": "libxcb-shm0",
+      "binary_identical_to_debian": true,
+      "binary_deb_url": "https://deb.debian.org/debian/pool/main/libx/libxcb/libxcb-shm0_1.15-1_amd64.deb",
+      "corresponding_source": "https://snapshot.debian.org/package/libxcb/1.15-1/"
+    },
+    {
+      "debian_package": "libxcb-sync1",
+      "version": "1.15-1",
+      "source_package": "libxcb",
+      "source_version": "1.15-1",
+      "homepage": "https://xcb.freedesktop.org",
+      "files": [
+        "/opt/tahtapdf/vendor_qt/xcb_libs/libxcb-sync.so.1.0.0"
+      ],
+      "license_summary": "MIT/X11",
+      "copyright_file": "licenses/debian/libxcb-sync1.copyright",
+      "copyright_taken_from": "libxcb-sync1",
+      "binary_identical_to_debian": true,
+      "binary_deb_url": "https://deb.debian.org/debian/pool/main/libx/libxcb/libxcb-sync1_1.15-1_amd64.deb",
+      "corresponding_source": "https://snapshot.debian.org/package/libxcb/1.15-1/"
+    },
+    {
+      "debian_package": "libxcb-util1",
+      "version": "0.4.0-1+b1",
+      "source_package": "xcb-util",
+      "source_version": "0.4.0-1",
+      "homepage": "http://xcb.freedesktop.org",
+      "files": [
+        "/opt/tahtapdf/vendor_qt/xcb_libs/libxcb-util.so.1.0.0"
+      ],
+      "license_summary": "MIT, GPL-2+",
+      "copyright_file": "licenses/debian/libxcb-util1.copyright",
+      "copyright_taken_from": "libxcb-util1",
+      "binary_identical_to_debian": true,
+      "binary_deb_url": "https://deb.debian.org/debian/pool/main/x/xcb-util/libxcb-util1_0.4.0-1+b1_amd64.deb",
+      "corresponding_source": "https://snapshot.debian.org/package/xcb-util/0.4.0-1/"
+    },
+    {
+      "debian_package": "libxcb-xfixes0",
+      "version": "1.15-1",
+      "source_package": "libxcb",
+      "source_version": "1.15-1",
+      "homepage": "https://xcb.freedesktop.org",
+      "files": [
+        "/opt/tahtapdf/vendor_qt/xcb_libs/libxcb-xfixes.so.0.0.0"
+      ],
+      "license_summary": "MIT/X11",
+      "copyright_file": "licenses/debian/libxcb-xfixes0.copyright",
+      "copyright_taken_from": "libxcb-xfixes0",
+      "binary_identical_to_debian": true,
+      "binary_deb_url": "https://deb.debian.org/debian/pool/main/libx/libxcb/libxcb-xfixes0_1.15-1_amd64.deb",
+      "corresponding_source": "https://snapshot.debian.org/package/libxcb/1.15-1/"
+    },
+    {
+      "debian_package": "libxcb-xinerama0",
+      "version": "1.15-1",
+      "source_package": "libxcb",
+      "source_version": "1.15-1",
+      "homepage": "https://xcb.freedesktop.org",
+      "files": [
+        "/opt/tahtapdf/vendor_qt/xcb_libs/libxcb-xinerama.so.0.0.0"
+      ],
+      "license_summary": "MIT/X11",
+      "copyright_file": "licenses/debian/libxcb-xinerama0.copyright",
+      "copyright_taken_from": "libxcb-xinerama0",
+      "binary_identical_to_debian": true,
+      "binary_deb_url": "https://deb.debian.org/debian/pool/main/libx/libxcb/libxcb-xinerama0_1.15-1_amd64.deb",
+      "corresponding_source": "https://snapshot.debian.org/package/libxcb/1.15-1/"
+    },
+    {
+      "debian_package": "libxcb-xkb1",
+      "version": "1.15-1",
+      "source_package": "libxcb",
+      "source_version": "1.15-1",
+      "homepage": "https://xcb.freedesktop.org",
+      "files": [
+        "/opt/tahtapdf/vendor_qt/xcb_libs/libxcb-xkb.so.1.0.0"
+      ],
+      "license_summary": "MIT/X11",
+      "copyright_file": "licenses/debian/libxcb-xkb1.copyright",
+      "copyright_taken_from": "libxcb-xkb1",
+      "binary_identical_to_debian": true,
+      "binary_deb_url": "https://deb.debian.org/debian/pool/main/libx/libxcb/libxcb-xkb1_1.15-1_amd64.deb",
+      "corresponding_source": "https://snapshot.debian.org/package/libxcb/1.15-1/"
+    },
+    {
+      "debian_package": "libxkbcommon-x11-0",
+      "version": "1.5.0-1",
+      "source_package": "libxkbcommon",
+      "source_version": "1.5.0-1",
+      "homepage": "http://www.xkbcommon.org/",
+      "files": [
+        "/opt/tahtapdf/vendor_qt/xcb_libs/libxkbcommon-x11.so.0.0.0"
+      ],
+      "license_summary": "MIT",
+      "copyright_file": "licenses/debian/libxkbcommon-x11-0.copyright",
+      "copyright_taken_from": "libxkbcommon-x11-0",
+      "binary_identical_to_debian": true,
+      "binary_deb_url": "https://deb.debian.org/debian/pool/main/libx/libxkbcommon/libxkbcommon-x11-0_1.5.0-1_amd64.deb",
+      "corresponding_source": "https://snapshot.debian.org/package/libxkbcommon/1.5.0-1/"
+    },
+    {
+      "debian_package": "libxkbcommon0",
+      "version": "1.5.0-1",
+      "source_package": "libxkbcommon",
+      "source_version": "1.5.0-1",
+      "homepage": "http://www.xkbcommon.org/",
+      "files": [
+        "/opt/tahtapdf/vendor_qt/xcb_libs/libxkbcommon.so.0.0.0"
+      ],
+      "license_summary": "MIT",
+      "copyright_file": "licenses/debian/libxkbcommon0.copyright",
+      "copyright_taken_from": "libxkbcommon0",
+      "binary_identical_to_debian": true,
+      "binary_deb_url": "https://deb.debian.org/debian/pool/main/libx/libxkbcommon/libxkbcommon0_1.5.0-1_amd64.deb",
+      "corresponding_source": "https://snapshot.debian.org/package/libxkbcommon/1.5.0-1/"
+    },
+    {
+      "debian_package": "libxml2",
+      "version": "2.9.14+dfsg-1.3~deb12u6",
+      "source_package": "libxml2",
+      "source_version": "2.9.14+dfsg-1.3~deb12u6",
+      "homepage": "http://xmlsoft.org",
+      "files": [
+        "/opt/tahtapdf/ocr/lib/libxml2.so.2"
+      ],
+      "license_summary": "MIT-1, ISC",
+      "copyright_file": "licenses/debian/libxml2.copyright",
+      "copyright_taken_from": "libxml2",
+      "binary_identical_to_debian": true,
+      "binary_deb_url": "https://deb.debian.org/debian/pool/main/libx/libxml2/libxml2_2.9.14+dfsg-1.3~deb12u6_amd64.deb",
+      "corresponding_source": "https://snapshot.debian.org/package/libxml2/2.9.14+dfsg-1.3~deb12u6/"
+    },
+    {
+      "debian_package": "tesseract-ocr",
+      "version": "5.3.0-2",
+      "source_package": "tesseract",
+      "source_version": "5.3.0-2",
+      "homepage": "https://github.com/tesseract-ocr/",
+      "files": [
+        "/opt/tahtapdf/ocr/bin/tesseract"
+      ],
+      "license_summary": "Apache-2.0",
+      "copyright_file": "licenses/debian/tesseract-ocr.copyright",
+      "copyright_taken_from": "tesseract-ocr",
+      "binary_identical_to_debian": true,
+      "binary_deb_url": "https://deb.debian.org/debian/pool/main/t/tesseract/tesseract-ocr_5.3.0-2_amd64.deb",
+      "corresponding_source": "https://snapshot.debian.org/package/tesseract/5.3.0-2/"
+    }
+  ]
+}
