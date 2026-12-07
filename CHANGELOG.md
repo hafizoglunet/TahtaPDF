@@ -5,6 +5,7 @@ Biçim: [Keep a Changelog](https://keepachangelog.com/tr-TR/1.1.0/) · Sürümle
 ## [1.3.0] — 2026-12-07
 
 ### Eklendi
+- **2 Sayfa Yan Yana (Çift Sayfa / Kitap Görünümü):** Üst şeritte tek dokunuşlu **2 Sayfa** geçiş düğmesi, **Görünüm** menüsünde **İlk Sayfa Tek Kapak (`1 | 2-3`)** veya doğrudan ikili (`1-2 | 3-4`) eşleme seçeneği, `QSettings` kalıcılığı ve çift sayfada tam koordinatlı çizim/silgi/Odakla/OCR/QR desteği.
 - Gömülü, çevrimdışı Türkçe Tesseract OCR (Debian 12 `tesseract-ocr` 5.3.0 + `tessdata_fast`) ile **Metni Al** ve zemin dokusu / yazı stilini koruyan **Metni Düzenle** (akıllı metin yaması).
 - Çoklu biçim desteği: `.epub`, `.xps`, `.fb2`, `.djvu` (ddjvu varsa), `.jpg/.jpeg/.png/.gif/.tif/.tiff/.webp` (çoklu seçimde birleştirme) ve `.cbz/.cbr`; PDF dışı kaynaklar `<Dosya>_Cozumlu.pdf` olarak kaydedilir.
 - Harici kütüphanesiz çevrimdışı karekod (QR), PDF bağlantısı ve metin içi web adresi okuyucu; tarayıcıyı gömülü Qt ortam değişkenlerinden arındırarak açar.

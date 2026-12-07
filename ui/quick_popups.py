@@ -91,8 +91,10 @@ class EraserPopup(QFrame):
 
 
 class ViewPopup(QFrame):
-    """Sayfa Akışı (Kesintisiz Dikey / Tek Sayfa) + Sığdırma + Sıcak Kağıt (Göz Koruma)."""
+    """Sayfa Düzeni (Tek / 2 Sayfa Yan Yana + Kapak) + Akış + Sığdırma + Sıcak Kağıt."""
     viewModeRequested = pyqtSignal(str)
+    twoPageToggled = pyqtSignal(bool)
+    coverModeToggled = pyqtSignal(bool)
     fitRequested = pyqtSignal(str)
     warmToggled = pyqtSignal(bool)
 
@@ -102,15 +104,35 @@ class ViewPopup(QFrame):
         self.setStyleSheet(POPUP_CSS)
         v = _head(self, "Görünüm")
 
+        sub_cols = QLabel("Sayfa Düzeni (Tek / Çift Sayfa)", self)
+        sub_cols.setObjectName("QuickSub")
+        v.addWidget(sub_cols)
+        col_row = QHBoxLayout()
+        col_row.setSpacing(8)
+        self.one_page_btn = _card(self, "📄 Tek Sayfa", True)
+        self.two_page_btn = _card(self, "📖 2 Sayfa Yan Yana", True)
+        self.one_page_btn.clicked.connect(lambda: self.twoPageToggled.emit(False))
+        self.two_page_btn.clicked.connect(lambda: self.twoPageToggled.emit(True))
+        col_row.addWidget(self.one_page_btn, 1)
+        col_row.addWidget(self.two_page_btn, 1)
+        v.addLayout(col_row)
+
+        self.cover_btn = _card(self, "📕 İlk Sayfa Tek Kapak (1 | 2-3)", True)
+        self.cover_btn.clicked.connect(lambda: self.coverModeToggled.emit(self.cover_btn.isChecked()))
+        v.addWidget(self.cover_btn)
+
         sub_flow = QLabel("Sayfa Geçiş Modu", self)
         sub_flow.setObjectName("QuickSub")
         v.addWidget(sub_flow)
+        flow_row = QHBoxLayout()
+        flow_row.setSpacing(8)
         self.continuous_btn = _card(self, "📜 Kesintisiz Dikey", True)
-        self.single_btn = _card(self, "🖼️ Tek Sayfa (Slayt)", True)
+        self.single_btn = _card(self, "🖼️ Tek Satır (Slayt)", True)
         self.continuous_btn.clicked.connect(lambda: self.viewModeRequested.emit("continuous"))
         self.single_btn.clicked.connect(lambda: self.viewModeRequested.emit("single"))
-        v.addWidget(self.continuous_btn)
-        v.addWidget(self.single_btn)
+        flow_row.addWidget(self.continuous_btn, 1)
+        flow_row.addWidget(self.single_btn, 1)
+        v.addLayout(flow_row)
 
         sub_fit = QLabel("Yakınlaştırma & Göz Koruma", self)
         sub_fit.setObjectName("QuickSub")
@@ -123,10 +145,20 @@ class ViewPopup(QFrame):
         self.warm_btn.clicked.connect(lambda: self.warmToggled.emit(self.warm_btn.isChecked()))
         for b in (self.width_btn, self.page_btn, self.warm_btn):
             v.addWidget(b)
-        self.setFixedWidth(380)
+        self.setFixedWidth(410)
         self.hide()
 
-    def open_for(self, fit_mode: str, warm: bool, view_mode: str = "continuous") -> None:
+    def open_for(
+        self,
+        fit_mode: str,
+        warm: bool,
+        view_mode: str = "continuous",
+        two_page: bool = False,
+        cover_page: bool = False,
+    ) -> None:
+        self.one_page_btn.setChecked(not two_page)
+        self.two_page_btn.setChecked(bool(two_page))
+        self.cover_btn.setChecked(bool(cover_page))
         self.continuous_btn.setChecked(view_mode == "continuous")
         self.single_btn.setChecked(view_mode == "single")
         self.width_btn.setChecked(fit_mode == "width")

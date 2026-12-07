@@ -31,6 +31,7 @@ from core.pdf_engine import MAX_RENDER_DIM, PdfEngine
 
 ERASER_PX = 20.0
 PAGE_GAP = 14.0           # Kesintisiz dikey akışta sayfalar arası koyu gri boşluk (px)
+SPREAD_GAP = 18.0         # 2 Sayfa Yan Yana görünümünde sol ve sağ sayfa arası ayırıcı boşluk (px)
 INERTIA_FRICTION = 0.90   # Kinetik kaydırma sürtünme katsayısı
 BG = QColor("#475569")
 
@@ -152,12 +153,15 @@ class CanvasView(QWidget):
     LASER_HOLD_MS = 1200      # parmak kalktıktan sonra iz bu kadar kalır
     LASER_FADE_MS = 300       # sonra bu sürede solar
     PAGE_GAP = PAGE_GAP
+    SPREAD_GAP = SPREAD_GAP
 
     pageChanged = pyqtSignal(int)
     openRequested = pyqtSignal()
     focusChanged = pyqtSignal(bool)
     fitChanged = pyqtSignal(str)
     viewModeChanged = pyqtSignal(str)
+    twoPageChanged = pyqtSignal(bool)
+    coverPageChanged = pyqtSignal(bool)
     inkChanged = pyqtSignal()
     touched = pyqtSignal()
     regionSelected = pyqtSignal(int, QRectF, QRectF)
@@ -174,6 +178,8 @@ class CanvasView(QWidget):
         self.eraser_px = ERASER_PX
         self.warm_paper = False            # Sıcak Kağıt (sepya) katmanı: yeniden render yok
         self.view_mode = "continuous"      # continuous (varsayılan dikey akış) | single (slayt)
+        self.two_page = False              # True -> 2 Sayfa Yan Yana (Çift Sayfa / Kitap Görünümü)
+        self.cover_page = False            # True -> 1. sayfa tek kapak (1 | 2-3, 4-5), False -> doğrudan (1-2, 3-4)
         self.laser_hold_ms = self.LASER_HOLD_MS
         self.laser_fade_ms = self.LASER_FADE_MS
         self._laser_pts: list[QPointF] = []
@@ -195,6 +201,12 @@ class CanvasView(QWidget):
         self.y_offsets: list[float] = []
         self._page_w_px: list[float] = []
         self._page_h_px: list[float] = []
+        self._rows: list[tuple[int, ...]] = []
+        self._page_to_row: list[int] = []
+        self._row_y_offsets: list[float] = []
+        self._row_w_px: list[float] = []
+        self._row_h_px: list[float] = []
+        self._layout_sig: Optional[tuple] = None
         self.total_doc_height = 0.0
         self._max_pw = 0.0
 
@@ -262,32 +274,122 @@ class CanvasView(QWidget):
     def _content(self) -> QRectF:
         return self.focus_rect if self.focus_rect is not None else self._page_rect()
 
+    def spread_pages_for(self, page_idx: Optional[int] = None) -> tuple[int, ...]:
+        """Verilen sayfanın içinde yer aldığı tekli veya ikili yan yana sayfa grubunu (0-tabanlı) döndürür."""
+        if not self.engine.is_open or self.engine.page_count <= 0:
+            return ()
+        n = self.engine.page_count
+        pg = max(0, min(n - 1, self.page if page_idx is None else int(page_idx)))
+        if not self.two_page or n <= 1:
+            return (pg,)
+        if self.cover_page:
+            if pg == 0:
+                return (0,)
+            left = 1 + ((pg - 1) // 2) * 2
+        else:
+            left = (pg // 2) * 2
+        if left + 1 < n:
+            return (left, left + 1)
+        return (left,)
+
+    def _build_spread_rows(self) -> list[tuple[int, ...]]:
+        if not self.engine.is_open or self.engine.page_count <= 0:
+            return []
+        n = self.engine.page_count
+        if not self.two_page or n <= 1:
+            return [(i,) for i in range(n)]
+        rows: list[tuple[int, ...]] = []
+        i = 0
+        if self.cover_page:
+            rows.append((0,))
+            i = 1
+        while i < n:
+            if i + 1 < n:
+                rows.append((i, i + 1))
+                i += 2
+            else:
+                rows.append((i,))
+                i += 1
+        return rows
+
+    def _fit_target_metrics_pt(self, target_pg: int) -> tuple[float, float, float]:
+        """Sığdırma hesabı için (toplam_genişlik_pt, maks_yükseklik_pt, yatay_boşluk_px) döndürür."""
+        n = self.engine.page_count if self.engine.is_open else 0
+        if not self.two_page or n <= 1:
+            r = self._page_rect(target_pg)
+            return (r.width(), r.height(), 0.0)
+        sp = self.spread_pages_for(target_pg)
+        if len(sp) == 2:
+            r0, r1 = self._page_rect(sp[0]), self._page_rect(sp[1])
+            return (r0.width() + r1.width(), max(r0.height(), r1.height()), self.SPREAD_GAP)
+        r0 = self._page_rect(sp[0] if sp else target_pg)
+        return (r0.width() * 2.0, r0.height(), self.SPREAD_GAP)
+
+    def _active_spread_size_px(self) -> tuple[float, float]:
+        """Tek satır / slayt modunda aktif görünümün (1 veya 2 sayfa) toplam piksel boyutunu döndürür."""
+        s = self.scale
+        if self.focus_rect is not None:
+            return (self.focus_rect.width() * s, self.focus_rect.height() * s)
+        sp = self.spread_pages_for(self.page)
+        if len(sp) == 2:
+            r0, r1 = self._page_rect(sp[0]), self._page_rect(sp[1])
+            return ((r0.width() + r1.width()) * s + self.SPREAD_GAP, max(r0.height(), r1.height()) * s)
+        r0 = self._page_rect(sp[0] if sp else self.page)
+        return (r0.width() * s, r0.height() * s)
+
     def _rebuild_layout(self) -> None:
-        """Tüm sayfaların PDF boyutlarından (render etmeden) y_offsets ve toplam yüksekliği hesaplar."""
+        """Tüm sayfaların/satırların PDF boyutlarından (render etmeden) yerleşim ve yüksekliği hesaplar."""
         self.y_offsets = []
         self._page_w_px = []
         self._page_h_px = []
+        self._rows = []
+        self._page_to_row = []
+        self._row_y_offsets = []
+        self._row_w_px = []
+        self._row_h_px = []
         self.total_doc_height = 0.0
         self._max_pw = 0.0
         if not self.engine.is_open:
+            self._layout_sig = None
             return
         rects = self.engine.page_rects
         n = len(rects)
-        cur_y = 0.0
         s = self.scale
-        for i, sz in enumerate(rects):
-            pw = sz.width() * s
-            ph = sz.height() * s
-            self.y_offsets.append(cur_y)
-            self._page_w_px.append(pw)
-            self._page_h_px.append(ph)
-            if pw > self._max_pw:
-                self._max_pw = pw
-            cur_y += ph + (PAGE_GAP if i < n - 1 else 0.0)
+        self._page_w_px = [sz.width() * s for sz in rects]
+        self._page_h_px = [sz.height() * s for sz in rects]
+        self._rows = self._build_spread_rows()
+        self._page_to_row = [0] * n
+        self.y_offsets = [0.0] * n
+        cur_y = 0.0
+        max_rw = 0.0
+        num_rows = len(self._rows)
+        for r_idx, sp in enumerate(self._rows):
+            if len(sp) == 2:
+                p_l, p_r = sp[0], sp[1]
+                rw = self._page_w_px[p_l] + self.SPREAD_GAP + self._page_w_px[p_r]
+                rh = max(self._page_h_px[p_l], self._page_h_px[p_r])
+            else:
+                p0 = sp[0]
+                rw = self._page_w_px[p0]
+                rh = self._page_h_px[p0]
+            self._row_y_offsets.append(cur_y)
+            self._row_w_px.append(rw)
+            self._row_h_px.append(rh)
+            if rw > max_rw:
+                max_rw = rw
+            for pg in sp:
+                self._page_to_row[pg] = r_idx
+                self.y_offsets[pg] = cur_y + (rh - self._page_h_px[pg]) * 0.5
+            cur_y += rh + (PAGE_GAP if r_idx < num_rows - 1 else 0.0)
+        self._max_pw = max_rw
         self.total_doc_height = cur_y
+        self._layout_sig = (n, round(s, 6), self.two_page, self.cover_page)
 
     def _ensure_layout(self) -> None:
-        if self.engine.is_open and len(self.y_offsets) != self.engine.page_count:
+        if not self.engine.is_open:
+            return
+        sig = (self.engine.page_count, round(self.scale, 6), self.two_page, self.cover_page)
+        if len(self.y_offsets) != self.engine.page_count or self._layout_sig != sig:
             self._rebuild_layout()
 
     def _max_scroll_y(self) -> float:
@@ -296,27 +398,52 @@ class CanvasView(QWidget):
 
     def _page_wrect(self, page_idx: int) -> QRectF:
         """İstenen sayfanın tuval (ekran) üzerindeki dikdörtgeni."""
-        if not self.is_continuous:
-            c = self._content()
+        if not self.engine.is_open or self.engine.page_count <= 0:
+            return QRectF()
+        if self.focus_rect is not None:
+            c = self.focus_rect
             return QRectF(c.left() * self.scale + self.off_x, c.top() * self.scale + self.off_y,
                           c.width() * self.scale, c.height() * self.scale)
+        n = self.engine.page_count
+        idx = max(0, min(n - 1, int(page_idx)))
+        s = self.scale
+        if not self.is_continuous:
+            active_sp = self.spread_pages_for(self.page)
+            sp = active_sp if idx in active_sp else self.spread_pages_for(idx)
+            if len(sp) == 2:
+                p_l, p_r = sp[0], sp[1]
+                r_l, r_r = self._page_rect(p_l), self._page_rect(p_r)
+                w_l, h_l = r_l.width() * s, r_l.height() * s
+                w_r, h_r = r_r.width() * s, r_r.height() * s
+                row_h = max(h_l, h_r)
+                if idx == p_l:
+                    return QRectF(self.off_x, self.off_y + (row_h - h_l) * 0.5, w_l, h_l)
+                return QRectF(self.off_x + w_l + self.SPREAD_GAP, self.off_y + (row_h - h_r) * 0.5, w_r, h_r)
+            r0 = self._page_rect(idx)
+            return QRectF(self.off_x, self.off_y, r0.width() * s, r0.height() * s)
+
         self._ensure_layout()
-        n = len(self.y_offsets)
-        if n == 0:
+        if not self._rows:
             return QRectF()
-        idx = max(0, min(n - 1, page_idx))
+        r_idx = self._page_to_row[idx]
+        sp = self._rows[r_idx]
+        rw = self._row_w_px[r_idx]
         pw = self._page_w_px[idx]
         ph = self._page_h_px[idx]
         vw = float(max(1, self.width()))
         vh = float(max(1, self.height()))
-        if pw <= vw and (self._max_pw <= vw or self.fit_mode != "custom"):
-            left = (vw - pw) / 2.0
+        if rw <= vw and (self._max_pw <= vw or self.fit_mode != "custom"):
+            row_left = (vw - rw) * 0.5
         elif self._max_pw <= vw:
-            left = (vw - pw) / 2.0
+            row_left = (vw - rw) * 0.5
         else:
-            left = self.off_x + (self._max_pw - pw) / 2.0
+            row_left = self.off_x + (self._max_pw - rw) * 0.5
+        if len(sp) == 2 and idx == sp[1]:
+            left = row_left + self._page_w_px[sp[0]] + self.SPREAD_GAP
+        else:
+            left = row_left
         if self.total_doc_height <= vh:
-            top = (vh - self.total_doc_height) / 2.0 + self.y_offsets[idx]
+            top = (vh - self.total_doc_height) * 0.5 + self.y_offsets[idx]
         else:
             top = self.y_offsets[idx] - self.scroll_y
         return QRectF(left, top, pw, ph)
@@ -326,60 +453,84 @@ class CanvasView(QWidget):
         """Görünür dikdörtgene (viewport) giren tüm sayfa indeksleri."""
         if not self.engine.is_open:
             return []
-        if not self.is_continuous:
+        if self.focus_rect is not None:
             return [self.page]
+        if not self.is_continuous:
+            sp = self.spread_pages_for(self.page)
+            return list(sp) if sp else [self.page]
         self._ensure_layout()
-        n = len(self.y_offsets)
-        if n == 0:
+        num_rows = len(self._rows)
+        if num_rows == 0:
             return []
         vh = float(max(1, self.height()))
         if self.total_doc_height <= vh:
-            return list(range(n))
+            return list(range(self.engine.page_count))
         v_top = self.scroll_y
         v_bot = self.scroll_y + vh
-        start = max(0, bisect_right(self.y_offsets, v_top) - 1)
+        start_r = max(0, bisect_right(self._row_y_offsets, v_top) - 1)
         vis: list[int] = []
-        for i in range(start, n):
-            y0 = self.y_offsets[i]
+        for r_idx in range(start_r, num_rows):
+            y0 = self._row_y_offsets[r_idx]
             if y0 >= v_bot:
                 break
-            if y0 + self._page_h_px[i] > v_top:
-                vis.append(i)
-        return vis if vis else [self.page]
+            if y0 + self._row_h_px[r_idx] > v_top:
+                vis.extend(self._rows[r_idx])
+        if vis:
+            return vis
+        sp = self.spread_pages_for(self.page)
+        return list(sp) if sp else [self.page]
+
+    def _row_at_doc_y(self, doc_y: float) -> int:
+        self._ensure_layout()
+        num_rows = len(self._row_y_offsets)
+        if num_rows <= 1:
+            return 0
+        r_idx = bisect_right(self._row_y_offsets, doc_y) - 1
+        if r_idx < 0:
+            return 0
+        if r_idx >= num_rows - 1:
+            return num_rows - 1
+        bot = self._row_y_offsets[r_idx] + self._row_h_px[r_idx]
+        if doc_y <= bot:
+            return r_idx
+        return r_idx if (doc_y - bot) <= PAGE_GAP * 0.5 else r_idx + 1
 
     def _page_at_doc_y(self, doc_y: float) -> int:
         self._ensure_layout()
-        n = len(self.y_offsets)
-        if n <= 1:
+        if not self._rows:
             return 0
-        idx = bisect_right(self.y_offsets, doc_y) - 1
-        if idx < 0:
-            return 0
-        if idx >= n - 1:
-            return n - 1
-        bot = self.y_offsets[idx] + self._page_h_px[idx]
-        if doc_y <= bot:
-            return idx
-        return idx if (doc_y - bot) <= PAGE_GAP * 0.5 else idx + 1
+        r_idx = self._row_at_doc_y(doc_y)
+        return self._rows[r_idx][0]
 
     def screen_to_page(self, pos) -> tuple[int, QPointF]:
-        """Ekran noktasını (page_idx, pdf_point) çiftine dönüştürür."""
+        """Ekran noktasını (page_idx, pdf_point) çiftine dönüştürür (tek ve 2 sayfa yan yana uyumlu)."""
         p = QPointF(pos)
         if not self.engine.is_open:
             return (0, QPointF(0.0, 0.0))
-        if not self.is_continuous:
+        if self.focus_rect is not None:
             return (self.page, QPointF((p.x() - self.off_x) / self.scale, (p.y() - self.off_y) / self.scale))
-        self._ensure_layout()
-        vh = float(max(1, self.height()))
-        doc_origin_y = (vh - self.total_doc_height) / 2.0 if self.total_doc_height <= vh else -self.scroll_y
-        doc_y = p.y() - doc_origin_y
-        pg = self._page_at_doc_y(doc_y)
+        if not self.is_continuous:
+            sp = self.spread_pages_for(self.page)
+        else:
+            self._ensure_layout()
+            vh = float(max(1, self.height()))
+            doc_origin_y = (vh - self.total_doc_height) * 0.5 if self.total_doc_height <= vh else -self.scroll_y
+            doc_y = p.y() - doc_origin_y
+            r_idx = self._row_at_doc_y(doc_y)
+            sp = self._rows[r_idx] if self._rows else (self.page,)
+        if len(sp) == 2:
+            r_l = self._page_wrect(sp[0])
+            r_r = self._page_wrect(sp[1])
+            mid_x = (r_l.right() + r_r.left()) * 0.5
+            pg = sp[0] if p.x() < mid_x else sp[1]
+        else:
+            pg = sp[0] if sp else self.page
         r = self._page_wrect(pg)
         return (pg, QPointF((p.x() - r.left()) / self.scale, (p.y() - r.top()) / self.scale))
 
     def page_to_screen(self, page_idx: int, x: float, y: float) -> QPointF:
         """Belirli bir sayfadaki PDF (pt) noktasını ekran koordinatına dönüştürür."""
-        if not self.is_continuous:
+        if self.focus_rect is not None:
             return QPointF(x * self.scale + self.off_x, y * self.scale + self.off_y)
         r = self._page_wrect(page_idx)
         return QPointF(r.left() + x * self.scale, r.top() + y * self.scale)
@@ -388,7 +539,7 @@ class CanvasView(QWidget):
         return self.page_to_screen(self.page if page is None else page, x, y)
 
     def _to_page(self, p: QPointF, page: Optional[int] = None) -> tuple[float, float]:
-        if not self.is_continuous:
+        if self.focus_rect is not None:
             return (p.x() - self.off_x) / self.scale, (p.y() - self.off_y) / self.scale
         if page is None:
             _, pt = self.screen_to_page(p)
@@ -400,47 +551,59 @@ class CanvasView(QWidget):
         return self._page_wrect(self.page)
 
     def _fit_page_scale(self) -> float:
-        r = self._page_rect()
-        return max(0.01, min(self.width() / r.width(), self.height() / r.height()))
+        sum_w, max_h, gap_px = self._fit_target_metrics_pt(self.page)
+        avail_w = max(20.0, float(max(1, self.width())) - gap_px)
+        vh = float(max(1, self.height()))
+        return max(0.01, min(avail_w / max(1.0, sum_w), vh / max(1.0, max_h)))
 
     def _clamp(self) -> None:
         vw, vh = float(max(1, self.width())), float(max(1, self.height()))
         if self.is_continuous:
             self._ensure_layout()
             if self._max_pw <= vw:
-                self.off_x = (vw - self._max_pw) / 2.0
+                self.off_x = (vw - self._max_pw) * 0.5
             else:
                 self.off_x = min(0.0, max(vw - self._max_pw, self.off_x))
             self.scroll_y = max(0.0, min(self._max_scroll_y(), self.scroll_y))
             self.off_y = -self.scroll_y
             return
-        c = self._content()
-        s = self.scale
-        cw, ch = c.width() * s, c.height() * s
-        if cw <= vw or self.focus_rect is not None:
-            left = (vw - cw) / 2
+        if self.focus_rect is not None:
+            c = self.focus_rect
+            s = self.scale
+            cw, ch = c.width() * s, c.height() * s
+            left = (vw - cw) * 0.5
+            top = (vh - ch) * 0.5
+            self.off_x = left - c.left() * s
+            self.off_y = top - c.top() * s
+            return
+        cw, ch = self._active_spread_size_px()
+        if cw <= vw:
+            self.off_x = (vw - cw) * 0.5
         else:
-            left = min(0.0, max(vw - cw, c.left() * s + self.off_x))
-        if ch <= vh or self.focus_rect is not None:
-            top = (vh - ch) / 2
+            self.off_x = min(0.0, max(vw - cw, self.off_x))
+        if ch <= vh:
+            self.off_y = (vh - ch) * 0.5
         else:
-            top = min(0.0, max(vh - ch, c.top() * s + self.off_y))
-        self.off_x = left - c.left() * s
-        self.off_y = top - c.top() * s
+            self.off_y = min(0.0, max(vh - ch, self.off_y))
 
     def _update_active_from_scroll(self) -> None:
-        """Ekran merkez çizgisini (viewport_center_y) kaplayan sayfayı aktif sayfa yapar."""
+        """Ekran merkez çizgisini (viewport_center_y) kaplayan satır/sayfayı aktif sayfa yapar."""
         if not self.engine.is_open or not self.is_continuous:
+            return
+        self._ensure_layout()
+        if not self._rows:
             return
         vh = float(max(1, self.height()))
         if self.total_doc_height <= vh:
-            center_doc_y = self.total_doc_height / 2.0
+            center_doc_y = self.total_doc_height * 0.5
         else:
-            center_doc_y = self.scroll_y + vh / 2.0
-        cp = self._page_at_doc_y(center_doc_y)
-        if cp != self.page:
-            self.page = cp
-            self.pageChanged.emit(self.page)
+            center_doc_y = self.scroll_y + vh * 0.5
+        r_idx = self._row_at_doc_y(center_doc_y)
+        sp = self._rows[r_idx]
+        if self.page in sp:
+            return
+        self.page = sp[0]
+        self.pageChanged.emit(self.page)
 
     def set_scroll_y(self, y: float) -> None:
         """Kesintisiz dikey modda dikey kaydırma konumunu ayarlar ve görünür sayfaları günceller."""
@@ -489,6 +652,64 @@ class CanvasView(QWidget):
             self.update()
         self.viewModeChanged.emit(mode)
 
+    def set_two_page(self, on: bool) -> None:
+        """Tek Sayfa (False) veya 2 Sayfa Yan Yana (True) görünümüne geçer."""
+        flag = bool(on)
+        if flag == self.two_page:
+            return
+        self._stop_inertia()
+        if self.focus_rect is not None:
+            self.exit_focus()
+        cur_page = self.page
+        self.two_page = flag
+        self.y_offsets = []
+        self._layout_sig = None
+        self._detail = None
+        fit_reset = False
+        if self.engine.is_open:
+            if self.fit_mode == "custom":
+                self.fit_mode = "page"
+                fit_reset = True
+            self._apply_fit(align_page=cur_page)
+            self._refresh()
+        else:
+            self.update()
+        if fit_reset:
+            self.fitChanged.emit(self.fit_mode)
+        self.twoPageChanged.emit(flag)
+
+    def toggle_two_page(self) -> bool:
+        self.set_two_page(not self.two_page)
+        return self.two_page
+
+    def set_cover_page(self, on: bool) -> None:
+        """2 Sayfa Yan Yana modunda 1. sayfayı tek kapak (1 | 2-3) veya doğrudan ikili (1-2 | 3-4) eşler."""
+        flag = bool(on)
+        if flag == self.cover_page:
+            return
+        self._stop_inertia()
+        if self.focus_rect is not None:
+            self.exit_focus()
+        cur_page = self.page
+        self.cover_page = flag
+        self.y_offsets = []
+        self._layout_sig = None
+        self._detail = None
+        if self.engine.is_open:
+            if self.fit_mode != "custom":
+                self._apply_fit(align_page=cur_page)
+            else:
+                self._rebuild_layout()
+                self._clamp()
+            self._refresh()
+        else:
+            self.update()
+        self.coverPageChanged.emit(flag)
+
+    def toggle_cover_page(self) -> bool:
+        self.set_cover_page(not self.cover_page)
+        return self.cover_page
+
     def reload(self, page: int = 0) -> None:
         self._stop_inertia()
         self._focus_pix = None
@@ -519,29 +740,50 @@ class CanvasView(QWidget):
         if self.focus_rect is not None:
             self.exit_focus()
         changed = (i != self.page)
+        old_sp = self.spread_pages_for(self.page)
         self.page = i
         self._detail = None
         if self.is_continuous:
             self._ensure_layout()
-            target_y = self.y_offsets[i]
-            if bottom:
-                target_y = max(0.0, self.y_offsets[i] + self._page_h_px[i] - self.height())
+            r_idx = self._page_to_row[i] if i < len(self._page_to_row) else 0
+            row_y = self._row_y_offsets[r_idx] if r_idx < len(self._row_y_offsets) else 0.0
+            row_h = self._row_h_px[r_idx] if r_idx < len(self._row_h_px) else 0.0
+            target_y = max(0.0, row_y + row_h - self.height()) if bottom else row_y
             self.scroll_y = max(0.0, min(self._max_scroll_y(), target_y))
             self.off_y = -self.scroll_y
             self._clamp()
         else:
             if not changed:
                 return
-            self._apply_fit(bottom=bottom)
+            new_sp = self.spread_pages_for(i)
+            if new_sp != old_sp or bottom:
+                self._apply_fit(bottom=bottom)
         self._refresh()
         if changed:
             self.pageChanged.emit(i)
 
     def next_page(self) -> None:
+        if not self.engine.is_open:
+            return
+        if self.two_page and self.focus_rect is None:
+            sp = self.spread_pages_for(self.page)
+            nxt = (sp[-1] + 1) if sp else (self.page + 1)
+            if nxt < self.engine.page_count:
+                self.go_to(nxt)
+            return
         self.go_to(self.page + 1)
 
-    def prev_page(self) -> None:
-        self.go_to(self.page - 1)
+    def prev_page(self, bottom: bool = False) -> None:
+        if not self.engine.is_open:
+            return
+        if self.two_page and self.focus_rect is None:
+            sp = self.spread_pages_for(self.page)
+            first = sp[0] if sp else self.page
+            if first > 0:
+                prev_sp = self.spread_pages_for(first - 1)
+                self.go_to(prev_sp[0], bottom=bottom)
+            return
+        self.go_to(self.page - 1, bottom=bottom)
 
     def _apply_fit(
         self,
@@ -557,33 +799,39 @@ class CanvasView(QWidget):
             if self.is_continuous and target_pg < len(self.y_offsets) and self._page_h_px[target_pg] > 1.0:
                 rel_y = (self.scroll_y - self.y_offsets[target_pg]) / self._page_h_px[target_pg]
             elif not self.is_continuous:
-                old_ch = self._content().height() * self.scale
+                _, old_ch = self._active_spread_size_px()
                 if old_ch > 1.0 and self.off_y < 0.0:
                     rel_y = -self.off_y / old_ch
 
-        r = self._page_rect(target_pg)
+        sum_w, max_h, gap_px = self._fit_target_metrics_pt(target_pg)
         vw, vh = float(max(1, self.width())), float(max(1, self.height()))
+        avail_w = max(20.0, vw - gap_px)
         if self.fit_mode == "page":
-            self.scale = min(vw / r.width(), vh / r.height())
-            while r.width() * self.scale > vw or r.height() * self.scale > vh:
+            self.scale = min(avail_w / max(1.0, sum_w), vh / max(1.0, max_h))
+            while sum_w * self.scale + gap_px > vw or max_h * self.scale > vh:
                 self.scale = math.nextafter(self.scale, 0.0)
         elif self.fit_mode == "width":
-            self.scale = vw / r.width()
-            while r.width() * self.scale > vw:
+            self.scale = avail_w / max(1.0, sum_w)
+            while sum_w * self.scale + gap_px > vw:
                 self.scale = math.nextafter(self.scale, 0.0)
         self.scale = max(0.02, self.scale)
         self._rebuild_layout()
         self.off_x = 0.0
         if self.is_continuous:
-            y0 = self.y_offsets[target_pg] if target_pg < len(self.y_offsets) else 0.0
+            r_idx = self._page_to_row[target_pg] if target_pg < len(self._page_to_row) else 0
+            row_y = self._row_y_offsets[r_idx] if r_idx < len(self._row_y_offsets) else 0.0
+            row_h = self._row_h_px[r_idx] if r_idx < len(self._row_h_px) else 0.0
+            y0 = self.y_offsets[target_pg] if target_pg < len(self.y_offsets) else row_y
             if preserve_scroll and target_pg < len(self._page_h_px):
                 y0 = y0 + rel_y * self._page_h_px[target_pg]
-            elif bottom and target_pg < len(self._page_h_px):
-                y0 = max(0.0, y0 + self._page_h_px[target_pg] - vh)
+            elif bottom:
+                y0 = max(0.0, row_y + row_h - vh)
+            else:
+                y0 = row_y
             self.scroll_y = y0
             self._clamp()
         else:
-            new_ch = self._content().height() * self.scale
+            _, new_ch = self._active_spread_size_px()
             if preserve_scroll and new_ch > vh:
                 self.off_y = -rel_y * new_ch
             else:
@@ -607,7 +855,7 @@ class CanvasView(QWidget):
         if self.focus_rect is not None:
             self.engine.set_active_page(self.page)
             self._focus_pix = self.engine.render_clip_pixmap(self.page, self.focus_rect, self.scale, self._dpr())
-        elif self.is_continuous:
+        elif self.is_continuous or self.two_page:
             vis = self.visible_pages
             self.engine.set_viewport_pages(vis, self.page)
             for pg in vis:
@@ -731,10 +979,16 @@ class CanvasView(QWidget):
         else:
             pages_to_draw = self.visible_pages
 
+        drawn_rects: dict[int, QRectF] = {}
         for pg in pages_to_draw:
             r = self._page_wrect(pg)
             if not r.intersects(ev_rect):
                 continue
+            drawn_rects[pg] = r
+            if self.focus_rect is None:
+                p.setPen(Qt.NoPen)
+                p.setBrush(QColor(15, 23, 42, 62))
+                p.drawRect(r.translated(0.0, 2.0).adjusted(-1.5, 0.0, 2.5, 3.0))
             if self.focus_rect is not None:
                 pix = self._focus_pix
             else:
@@ -763,6 +1017,30 @@ class CanvasView(QWidget):
 
             self._paint_page_patches(p, pg, ev_rect, r)
             self._paint_page_ink(p, pg, ev_rect, r)
+            if self.focus_rect is None:
+                p.setBrush(Qt.NoBrush)
+                if self.two_page and pg == self.page and len(self.spread_pages_for(pg)) == 2:
+                    p.setPen(QPen(QColor(56, 189, 248, 195), 1.8))
+                else:
+                    p.setPen(QPen(QColor(15, 23, 42, 150), 1.0))
+                p.drawRect(r)
+
+        if self.two_page and self.focus_rect is None and len(drawn_rects) >= 2:
+            seen_spreads: set[tuple[int, ...]] = set()
+            p.save()
+            p.setRenderHint(QPainter.Antialiasing, True)
+            for pg in drawn_rects:
+                sp = self.spread_pages_for(pg)
+                if len(sp) == 2 and sp not in seen_spreads and sp[0] in drawn_rects and sp[1] in drawn_rects:
+                    seen_spreads.add(sp)
+                    r_l, r_r = drawn_rects[sp[0]], drawn_rects[sp[1]]
+                    mid_x = (r_l.right() + r_r.left()) * 0.5
+                    top_y = min(r_l.top(), r_r.top()) + 4.0
+                    bot_y = max(r_l.bottom(), r_r.bottom()) - 4.0
+                    if bot_y > top_y:
+                        p.setPen(QPen(QColor(15, 23, 42, 130), 2.0, Qt.SolidLine, Qt.RoundCap))
+                        p.drawLine(QPointF(mid_x, top_y), QPointF(mid_x, bot_y))
+            p.restore()
 
         if self._laser_pts:
             paint_laser(p, self._laser_pts, self._laser_alpha)
@@ -863,8 +1141,8 @@ class CanvasView(QWidget):
         if self.is_continuous:
             self.set_scroll_y(self.scroll_y - dy)
             return
-        c = self._content()
-        if c.height() * self.scale <= self.height() + 1 or self.focus_rect is not None:
+        _, sh = self._active_spread_size_px()
+        if sh <= self.height() + 1 or self.focus_rect is not None:
             if dy < 0:
                 self.next_page()
             elif dy > 0:
@@ -929,16 +1207,21 @@ class CanvasView(QWidget):
     def _apply_zoom_anchor(self, c: QPointF, anchor_pg: int, ax: float, ay: float) -> None:
         if self.is_continuous:
             self._rebuild_layout()
-            pw = self._page_w_px[anchor_pg] if anchor_pg < len(self._page_w_px) else 0.0
-            self.off_x = c.x() - ax * self.scale - (self._max_pw - pw) / 2.0
-            self.scroll_y = self.y_offsets[anchor_pg] + ay * self.scale - c.y()
+            self._clamp()
+            cur_pt = self.page_to_screen(anchor_pg, ax, ay)
+            self.off_x += c.x() - cur_pt.x()
+            self.scroll_y += cur_pt.y() - c.y()
             self._clamp()
             self._update_active_from_scroll()
             self.engine.set_viewport_pages(self.visible_pages, self.page)
         else:
-            self.off_x = c.x() - ax * self.scale
-            self.off_y = c.y() - ay * self.scale
             self._clamp()
+            cur_pt = self.page_to_screen(anchor_pg, ax, ay)
+            self.off_x += c.x() - cur_pt.x()
+            self.off_y += c.y() - cur_pt.y()
+            self._clamp()
+            if self.two_page and self.focus_rect is None:
+                self.engine.set_viewport_pages(self.visible_pages, self.page)
 
     def _zoom_at(self, factor: float, c: QPointF) -> None:
         if self.focus_rect is not None:
@@ -1043,6 +1326,9 @@ class CanvasView(QWidget):
             hl = t == "hl"
             pg, pt = self.screen_to_page(p)
             self._stroke_page = pg
+            if self.two_page and self.focus_rect is None and pg != self.page and pg in self.visible_pages:
+                self.page = pg
+                self.pageChanged.emit(pg)
             cfg = self.hl_cfg if hl else self.pen_cfg
             self._stroke = Stroke("hl" if hl else "pen", cfg["color"], float(cfg["width"]), [(pt.x(), pt.y())],
                                   HL_ALPHA if hl else 1.0, cfg["type"], [], [time.perf_counter()])
@@ -1077,8 +1363,8 @@ class CanvasView(QWidget):
             ry = self._o0[1] + p.y() - self._p0.y()
             self.off_x, self.off_y = rx, ry
             self._clamp()
-            c = self._content()
-            self._over = ry - self.off_y if c.height() * self.scale > self.height() + 1 else 0.0
+            _, sh = self._active_spread_size_px()
+            self._over = ry - self.off_y if sh > self.height() + 1 else 0.0
             self.update()
         elif g == "laser":
             self._laser_move(p)
@@ -1176,6 +1462,10 @@ class CanvasView(QWidget):
             if max_dist < 10.0 and elapsed < 0.45:
                 pg_tap, pt_tap = self.screen_to_page(p)
                 if self._page_rect(pg_tap).adjusted(-4.0, -4.0, 4.0, 4.0).contains(pt_tap):
+                    if self.two_page and self.focus_rect is None and pg_tap != self.page and pg_tap in self.visible_pages:
+                        self.page = pg_tap
+                        self.pageChanged.emit(pg_tap)
+                        self.update()
                     self.tapAtPagePoint.emit(pg_tap, pt_tap)
                 if self.focus_rect is None:
                     self._settle.start()
@@ -1187,13 +1477,16 @@ class CanvasView(QWidget):
                 self._start_inertia_if_needed()
                 return
             dx, dy = p.x() - self._p0.x(), p.y() - self._p0.y()
-            cw = self._content().width() * self.scale
+            cw, _ = self._active_spread_size_px()
             if self._over > 110:
-                self.go_to(self.page - 1, bottom=True)
+                self.prev_page(bottom=True)
             elif self._over < -110:
-                self.go_to(self.page + 1)
+                self.next_page()
             elif cw <= self.width() + 1 and abs(dx) > max(90.0, self.width() * 0.07) and abs(dx) > 1.6 * abs(dy):
-                self.go_to(self.page + (1 if dx < 0 else -1))
+                if dx < 0:
+                    self.next_page()
+                else:
+                    self.prev_page()
             else:
                 self._settle.start()
 

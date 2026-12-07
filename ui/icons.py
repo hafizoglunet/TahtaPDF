@@ -468,6 +468,18 @@ def _d_tip_hl_round(p: QPainter, col: QColor, _acc: Optional[QColor]) -> None:
     p.drawLine(QPointF(4.5, 21.0), QPointF(19.5, 21.0))
 
 
+def _d_two_page(p: QPainter, col: QColor, _acc: Optional[QColor]) -> None:
+    """2 Sayfa Yan Yana (açık kitap / yan yana çift yaprak) vektör simgesi."""
+    p.setPen(_pen(col, 2.0))
+    p.setBrush(Qt.NoBrush)
+    p.drawRoundedRect(QRectF(2.2, 4.2, 8.6, 15.6), 1.8, 1.8)
+    p.drawRoundedRect(QRectF(13.2, 4.2, 8.6, 15.6), 1.8, 1.8)
+    p.setPen(_pen(col, 1.5))
+    for yy in (8.6, 12.0, 15.4):
+        p.drawLine(QPointF(4.4, yy), QPointF(8.6, yy))
+        p.drawLine(QPointF(15.4, yy), QPointF(19.6, yy))
+
+
 ICON_DRAWERS: Dict[str, DrawerFn] = {
     "open": _d_open,
     "save": _d_save,
@@ -477,6 +489,7 @@ ICON_DRAWERS: Dict[str, DrawerFn] = {
     "fit_width": _d_fit_width,
     "fit": _d_fit_width,
     "fit_page": _d_fit_page,
+    "two_page": _d_two_page,
     "pan": _d_pan,
     "hand": _d_hand,
     "pen": _d_pen,

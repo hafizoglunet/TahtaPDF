@@ -267,14 +267,28 @@ class PresentationPill(QFrame):
         return self._style(QToolButton(self.body), role, text, icon, w, h, d, isz, checkable)
 
     # ---------------------------------------------------------------- durum
-    def sync(self, tool: str, color: str, focus_on: bool, page: int, total: int) -> None:
+    def sync(
+        self,
+        tool: str,
+        color: str,
+        focus_on: bool,
+        page: int,
+        total: int,
+        spread: Optional[tuple] = None,
+    ) -> None:
         for k, b in self._tools.items():
             b.setChecked(k == tool and not focus_on)
         for k, b in self._dots.items():
             b.setChecked(k == color)
             b.update()
         self.focus_btn.setChecked(focus_on)
-        self.page_btn.setText("%d / %d" % (page + 1, total) if total > 0 else "– / –")
+        if total <= 0:
+            txt = "– / –"
+        elif spread is not None and len(spread) == 2:
+            txt = "%d-%d / %d" % (spread[0] + 1, spread[1] + 1, total)
+        else:
+            txt = "%d / %d" % (page + 1, total)
+        self.page_btn.setText(txt)
 
     def set_minimized(self, mini: bool) -> None:
         self.minimized = mini

@@ -415,17 +415,24 @@ class PdfEngine(QObject):
         vis = [p for p in visible_pages if 0 <= p < self._page_count]
         if not vis:
             vis = [clamped]
-        ordered = list(dict.fromkeys(vis))
-        below = max(vis) + 1
-        above = min(vis) - 1
-        neighbors = [below, above] if self._last_step_dir >= 0 else [above, below]
+        dedup_vis = list(dict.fromkeys(vis))
+        if len(dedup_vis) > SlidingWindowCache.MAX_PAGES:
+            ordered = sorted(dedup_vis, key=lambda p: (abs(p - clamped), p))[:SlidingWindowCache.MAX_PAGES]
+        else:
+            ordered = list(dedup_vis)
+        below = max(dedup_vis) + 1
+        above = min(dedup_vis) - 1
+        if self._last_step_dir >= 0:
+            neighbors = [below, below + 1, above, above - 1]
+        else:
+            neighbors = [above, above - 1, below, below + 1]
         for nb in neighbors:
             if 0 <= nb < self._page_count and nb not in ordered and len(ordered) < SlidingWindowCache.MAX_PAGES:
                 ordered.append(nb)
         window_set = set(ordered[:SlidingWindowCache.MAX_PAGES])
         self._cache.set_window_override(window_set)
         self._cache.enforce_window(self._active_page, self._page_count)
-        prefetch = [p for p in ordered[:SlidingWindowCache.MAX_PAGES] if p not in vis]
+        prefetch = [p for p in ordered[:SlidingWindowCache.MAX_PAGES] if p not in dedup_vis]
         self._schedule_explicit_prefetch(prefetch)
         return self._active_page
 
@@ -483,14 +490,15 @@ class PdfEngine(QObject):
         self._cache.enforce_window(self._active_page, self._page_count)
         cached = self._cache.get(page_index, scale_key)
         if cached is not None:
-            if scale_changed:
+            if scale_changed and self._cache._window_override is None:
                 self.schedule_neighbor_prefetch()
             return cached
 
         pixmap = self._render_page_internal(page_index, raw_scale, dpr)
         if pixmap is not None:
             self._cache.put(page_index, scale_key, pixmap, self._active_page, self._page_count)
-            self.schedule_neighbor_prefetch()
+            if self._cache._window_override is None:
+                self.schedule_neighbor_prefetch()
         return pixmap
 
     def get_fallback_pixmap(self, page_index: int) -> Optional[QPixmap]:

@@ -30,6 +30,7 @@ class NumpadPopup(QFrame):
 
     page_selected = pyqtSignal(int)  # 0-tabanlı hedef sayfa indeksi
     view_mode_selected = pyqtSignal(str)  # "continuous" | "single"
+    two_page_toggled = pyqtSignal(bool)
 
     def __init__(self, parent: Optional[QWidget] = None) -> None:
         super(NumpadPopup, self).__init__(parent)  # pencere içi üst katman (child overlay)
@@ -111,18 +112,26 @@ class NumpadPopup(QFrame):
         flow_row = QHBoxLayout()
         flow_row.setSpacing(6)
         self.continuous_btn = QPushButton("📜 Dikey Akış", self)
-        self.single_btn = QPushButton("🖼️ Tek Sayfa", self)
+        self.single_btn = QPushButton("🖼️ Slayt", self)
+        self.two_page_btn = QPushButton("📖 2 Sayfa", self)
+        btn_css = (
+            "QPushButton{background:#1E293B;color:#F8FAFC;border:1px solid #334155;border-radius:8px;"
+            "font-size:12px;font-weight:700;padding:0 8px;}"
+            "QPushButton:checked{background:#2563EB;border:2px solid #93C5FD;color:#FFFFFF;}"
+        )
         for fb, mode_k in ((self.continuous_btn, "continuous"), (self.single_btn, "single")):
             fb.setCheckable(True)
             fb.setMinimumHeight(40)
             fb.setFocusPolicy(Qt.NoFocus)
-            fb.setStyleSheet(
-                "QPushButton{background:#1E293B;color:#F8FAFC;border:1px solid #334155;border-radius:8px;"
-                "font-size:12px;font-weight:700;padding:0 8px;}"
-                "QPushButton:checked{background:#2563EB;border:2px solid #93C5FD;color:#FFFFFF;}"
-            )
+            fb.setStyleSheet(btn_css)
             fb.clicked.connect(lambda _c=False, m=mode_k: self._pick_flow(m))
             flow_row.addWidget(fb, 1)
+        self.two_page_btn.setCheckable(True)
+        self.two_page_btn.setMinimumHeight(40)
+        self.two_page_btn.setFocusPolicy(Qt.NoFocus)
+        self.two_page_btn.setStyleSheet(btn_css)
+        self.two_page_btn.clicked.connect(self._toggle_two_page)
+        flow_row.addWidget(self.two_page_btn, 1)
         root.addLayout(flow_row)
 
         cancel_btn = QPushButton("İptal", self)
@@ -140,10 +149,12 @@ class NumpadPopup(QFrame):
         current_page_one_based: int,
         total_pages: int,
         view_mode: str = "continuous",
+        two_page: bool = False,
     ) -> None:
         """Numpad penceresini hedef butonun altına/yanına kenar korumalı olarak açar."""
         self.continuous_btn.setChecked(view_mode == "continuous")
         self.single_btn.setChecked(view_mode == "single")
+        self.two_page_btn.setChecked(bool(two_page))
         self._total_pages = max(1, int(total_pages))
         self._current_page = max(1, min(self._total_pages, int(current_page_one_based)))
         self._buffer = ""
@@ -213,6 +224,10 @@ class NumpadPopup(QFrame):
         self.continuous_btn.setChecked(mode == "continuous")
         self.single_btn.setChecked(mode == "single")
         self.view_mode_selected.emit(mode)
+        self.close()
+
+    def _toggle_two_page(self) -> None:
+        self.two_page_toggled.emit(self.two_page_btn.isChecked())
         self.close()
 
     def keyPressEvent(self, event: QKeyEvent) -> None:

@@ -91,7 +91,7 @@ class ColorDot(QPushButton):
 # Kademe tanımları: (ad, icon_px, font_px, pad_v, pad_h, spacing, margin_h, dot_px, dot_w, btn_h, nav_w, page_min_w, page_pad_h, page_font_px, pres_font_px, pres_pad_h, icon_only_secondary)
 _TIER_SPECS = (
     # Kademe A (width >= 1460 px: Full HD %100/%125, 4K %150): Simge + Metin, 20px ikon, 12px font, 22px nokta
-    ("A", 20, 12, 5, 9, 6, 16, 22, 29, 46, 38, 86, 10, 14, 13, 11, False),
+    ("A", 20, 12, 5, 8, 5, 14, 22, 28, 46, 38, 86, 10, 14, 13, 11, False),
     # Kademe B (1180 <= width < 1460 px: Full HD %150 = 1280 px): Simge + Metin, 17px ikon, 11px font, padding 4px 6px, spacing 3px, 18px nokta
     ("B", 17, 11, 4, 6, 3, 8, 18, 23, 44, 32, 66, 6, 13, 12, 8, False),
     # Kademe C (width < 1180 px: %175-%200 = 960 px veya yarım ekran): ikincil araçlar sadece simge; Sunum ve < 1 / N > yazılı
@@ -109,6 +109,7 @@ class TopBar(QFrame):
     nextClicked = pyqtSignal()
     pageNumClicked = pyqtSignal()
     fitClicked = pyqtSignal()
+    twoPageClicked = pyqtSignal()
     toolSelected = pyqtSignal(str)       # pan | pen | hl | eraser
     colorSelected = pyqtSignal(str)      # red | blue | yellow | black
     undoClicked = pyqtSignal()
@@ -157,6 +158,10 @@ class TopBar(QFrame):
         lay.addWidget(self.page_btn)
         self._next = self._btn(lay, "", "next", self.nextClicked, tip="Sonraki sayfa")
         self._fit = self._btn(lay, "Sığdır ▾", "fit_width", self.fitClicked)
+        self.two_page_btn = self._btn(
+            lay, "2 Sayfa", "two_page", self.twoPageClicked,
+            checkable=True, role="tool", tip="2 Sayfa Yan Yana (Çift Sayfa Görünümü)",
+        )
         self._sep(lay)
         # 3) Ders Araçları
         self._tool(lay, "pan", "Kaydır", "hand")
@@ -193,6 +198,10 @@ class TopBar(QFrame):
     @property
     def current_tier(self) -> str:
         return self._tier
+
+    def minimumSizeHint(self) -> QSize:  # noqa: N802
+        """Üst şerit Kademe A'dayken ana pencerenin 1280/960 px dar kademelere küçülmesini engellemez."""
+        return QSize(320, BAR_HEIGHT)
 
     # ---------------------------------------------------------------- yardımcılar
     def _btn(self, lay: QHBoxLayout, text: str, icon: str, sig: pyqtSignal, checkable: bool = False,
@@ -339,7 +348,16 @@ class TopBar(QFrame):
         self._apply_responsive_layout()
 
     # ---------------------------------------------------------------- durum
-    def sync(self, tool: str, color: str, focus_on: bool, page: int, total: int) -> None:
+    def sync(
+        self,
+        tool: str,
+        color: str,
+        focus_on: bool,
+        page: int,
+        total: int,
+        spread: Optional[tuple] = None,
+        two_page: Optional[bool] = None,
+    ) -> None:
         # Aynı anda yalnızca TEK araç mavi: Odakla aktifse o, değilse seçili araç.
         for k, b in self._tools.items():
             b.setChecked(k == tool and not focus_on)
@@ -347,10 +365,17 @@ class TopBar(QFrame):
             d.setChecked(k == color)
             d.update()
         self.focus_btn.setChecked(focus_on)
-        self.set_page(page, total)
+        if two_page is not None:
+            self.two_page_btn.setChecked(bool(two_page))
+        self.set_page(page, total, spread=spread)
 
-    def set_page(self, page: int, total: int) -> None:
-        new_txt = "%d / %d" % (page + 1, total) if total > 0 else "– / –"
+    def set_page(self, page: int, total: int, spread: Optional[tuple] = None) -> None:
+        if total <= 0:
+            new_txt = "– / –"
+        elif spread is not None and len(spread) == 2:
+            new_txt = "%d-%d / %d" % (spread[0] + 1, spread[1] + 1, total)
+        else:
+            new_txt = "%d / %d" % (page + 1, total)
         old_len = len(self.page_btn.text())
         self.page_btn.setText(new_txt)
         has = total > 0
@@ -359,6 +384,9 @@ class TopBar(QFrame):
             w.setEnabled(has)
         if len(new_txt) != old_len and self.width() > 0:
             self._apply_responsive_layout()
+
+    def set_two_page(self, on: bool) -> None:
+        self.two_page_btn.setChecked(bool(on))
 
     def set_curtain(self, on: bool) -> None:
         self.curtain_btn.setChecked(bool(on))

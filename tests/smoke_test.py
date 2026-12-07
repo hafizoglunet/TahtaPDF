@@ -2193,6 +2193,179 @@ for _sp_dir in ("core", "ui", "packaging", "tests"):
 assert "SPDX-License-Identifier: AGPL-3.0-or-later" in open(os.path.join(root_dir, "main.py"), encoding="utf-8").read(800)
 print("LISANS, KAYNAK KODU VE SPDX BILDIRIM TESTLERI OK")
 
+# ================================================================
+# 20) 2 Sayfa Yan Yana (Çift Sayfa / Kitap Görünümü), Kapak Eşlemesi, Koordinat ve Önbellek Testleri
+# ================================================================
+_td_2p = tempfile.mkdtemp(prefix="tahtapdf_2page_")
+_pdf_2p = os.path.join(_td_2p, "kitap_5sayfa.pdf")
+_doc_2p = fitz.open()
+for _pi in range(5):
+    _pg2 = _doc_2p.new_page(width=595, height=842)
+    _pg2.insert_text((72, 120), f"Kitap Sayfa {_pi + 1}", fontsize=32)
+    _pg2.insert_link({
+        "kind": fitz.LINK_URI,
+        "from": fitz.Rect(380, 90, 520, 160),
+        "uri": f"https://www.hafizoglu.net/sayfa-{_pi + 1}",
+    })
+_doc_2p.save(_pdf_2p)
+_doc_2p.close()
+
+w.ink.clear(); w.engine._structural_dirty = False
+w.set_two_page(False, persist=False)
+w.set_cover_page(False, persist=False)
+w.set_view_mode("continuous")
+w.open_file(_pdf_2p)
+w.resize(1920, 1080)
+app.processEvents()
+assert not c.two_page and not c.cover_page and w.top.page_btn.text() == "1 / 5"
+
+# 20.1) TopBar [2 Sayfa] tek dokunuş geçişi ve doğrudan ikili eşleme (1-2, 3-4, 5)
+w.top.two_page_btn.click()
+app.processEvents()
+assert c.two_page and w.top.two_page_btn.isChecked()
+assert bool(QSettings("Hafizoglu", "TahtaPDF").value("view/two_page")) in (True, "true", "1")
+assert c.spread_pages_for(0) == (0, 1) and c.spread_pages_for(1) == (0, 1)
+assert c.spread_pages_for(2) == (2, 3) and c.spread_pages_for(4) == (4,)
+assert w.top.page_btn.text() == "1-2 / 5", w.top.page_btn.text()
+assert len(w.engine.cached_page_indices) <= 4
+
+# Sol ve sağ sayfa aynı yatay satırda, SPREAD_GAP ayırıcı boşlukla ve ekran sınırları içinde olmalı
+for _fit_m in ("page", "width"):
+    c.set_fit_mode(_fit_m)
+    app.processEvents()
+    _r0, _r1 = c._page_wrect(0), c._page_wrect(1)
+    assert abs(_r0.top() - _r1.top()) < 0.5, (_fit_m, _r0, _r1)
+    assert abs((_r1.left() - _r0.right()) - c.SPREAD_GAP) < 1.0, (_fit_m, _r0, _r1)
+    assert _r0.left() >= -0.5 and _r1.right() <= c.width() + 0.5, (_fit_m, _r0, _r1, c.width())
+
+# Sayfalar yan menüsü (QSplitter) açılıp genişletildiğinde 2 sayfa yan yana kesilmeden kalan alana sığmalı
+if not w.drawer.isVisible():
+    w.toggle_drawer()
+w.set_drawer_width(300, persist=False)
+c.set_fit_mode("width")
+app.processEvents()
+_r0d, _r1d = c._page_wrect(0), c._page_wrect(1)
+assert _r0d.left() >= -0.5 and _r1d.right() <= c.width() + 0.5, (_r0d, _r1d, c.width())
+w.drawer.hide()
+app.processEvents()
+
+# 20.2) Sayfa geçişleri (next_page / prev_page) ve tek kalan son sayfa göstergesi
+c.set_view_mode("single")
+c.set_fit_mode("page")
+c.go_to(0)
+app.processEvents()
+assert c.visible_pages == [0, 1] and w.top.page_btn.text() == "1-2 / 5"
+c.next_page(); app.processEvents()
+assert c.page == 2 and c.visible_pages == [2, 3] and w.top.page_btn.text() == "3-4 / 5"
+c.next_page(); app.processEvents()
+assert c.page == 4 and c.visible_pages == [4] and w.top.page_btn.text() == "5 / 5"
+c.prev_page(); app.processEvents()
+assert c.page == 2 and c.visible_pages == [2, 3] and w.top.page_btn.text() == "3-4 / 5"
+
+# 20.3) Kapak Sayfası Eşlemesi (İlk Sayfa Tek Kapak: 1 | 2-3 | 4-5) - ViewPopup üzerinden geçiş
+w.toggle_view_popup(w.top._fit)
+app.processEvents()
+assert w.view_popup.isVisible() and w.view_popup.two_page_btn.isChecked() and not w.view_popup.cover_btn.isChecked()
+w.view_popup.cover_btn.click()
+app.processEvents()
+assert c.cover_page and w.view_popup.cover_btn.isChecked()
+w.view_popup.hide()
+
+c.go_to(0); app.processEvents()
+assert c.spread_pages_for(0) == (0,) and c.visible_pages == [0] and w.top.page_btn.text() == "1 / 5"
+_rcov = c._page_wrect(0)
+assert abs(_rcov.center().x() - c.width() * 0.5) < 1.5, (_rcov, c.width())
+c.next_page(); app.processEvents()
+assert c.page == 1 and c.spread_pages_for(1) == (1, 2) and c.visible_pages == [1, 2]
+assert w.top.page_btn.text() == "2-3 / 5"
+
+# 20.4) Sol (Sayfa 2 -> idx 1) ve Sağ (Sayfa 3 -> idx 2) sayfalarda koordinat, çizim, silgi, bağlantı ve Odakla
+for _pg_idx in (1, 2):
+    for _tx, _ty in ((60.0, 90.0), (295.0, 420.0), (510.0, 760.0)):
+        _scr = c.page_to_screen(_pg_idx, _tx, _ty)
+        _got_pg, _got_pt = c.screen_to_page(_scr)
+        assert _got_pg == _pg_idx, (_pg_idx, _got_pg, _scr)
+        assert abs(_got_pt.x() - _tx) < 0.05 and abs(_got_pt.y() - _ty) < 0.05, (_got_pt, _tx, _ty)
+
+# Sol sayfaya kalem, sağ sayfaya fosforlu çiz -> her çizim yalnızca kendi sayfasına düşmeli
+w.set_tool("pen")
+_pL0 = c.page_to_screen(1, 100.0, 220.0)
+_pL1 = c.page_to_screen(1, 220.0, 280.0)
+c._press(_pL0); c._move(_pL1); c._release(_pL1)
+assert len(w.ink.strokes(1)) == 1 and len(w.ink.strokes(2)) == 0
+
+w.set_tool("hl")
+_pR0 = c.page_to_screen(2, 120.0, 310.0)
+_pR1 = c.page_to_screen(2, 280.0, 310.0)
+c._press(_pR0); c._move(_pR1); c._release(_pR1)
+assert len(w.ink.strokes(1)) == 1 and len(w.ink.strokes(2)) == 1 and c.page == 2
+
+# Sağ sayfadaki bağlantıya (URI) dokunma -> tam sağ sayfanın bağlantısını çözmeli
+_tapped_targets = []
+import ui.main_window as _mw_mod
+_prev_hook = _mw_mod.LINK_DIALOG_HOOK
+_mw_mod.LINK_DIALOG_HOOK = lambda tgt: _tapped_targets.append(tgt)
+try:
+    w.set_tool("pan")
+    _lnk_scr = c.page_to_screen(2, 430.0, 120.0)
+    c._press(_lnk_scr); c._release(_lnk_scr)
+    app.processEvents()
+    assert _tapped_targets and _tapped_targets[-1].get("url") == "https://www.hafizoglu.net/sayfa-3", _tapped_targets
+finally:
+    _mw_mod.LINK_DIALOG_HOOK = _prev_hook
+
+# Sağ sayfada bölge seçimi -> Odakla (Büyüt) -> Odaktan Çık (2 sayfa yan yana görünümüne geri dönmeli)
+w.set_focus_mode("zoom")
+w.set_tool("focus")
+_f_tl = c.page_to_screen(2, 80.0, 180.0)
+_f_br = c.page_to_screen(2, 460.0, 520.0)
+c._press(_f_tl); c._move(_f_br); c._release(_f_br)
+app.processEvents()
+assert c.focus_active and c.page == 2 and w.top.page_btn.text() == "3 / 5"
+c.exit_focus()
+app.processEvents()
+assert not c.focus_active and c.two_page and c.visible_pages == [1, 2] and w.top.page_btn.text() == "2-3 / 5"
+
+# Silgi ile hem sol hem sağ sayfadaki çizimi tek harekette silme
+w.set_tool("eraser")
+c._press(_pL0); c._move(_pL1); c._move(_pR0); c._move(_pR1); c._release(_pR1)
+assert len(w.ink.strokes(1)) == 0 and len(w.ink.strokes(2)) == 0
+
+# Kesintisiz dikey + 2 Sayfa Yan Yana kaydırma, sayfa döndürme/ekleme ve 4 sayfa SlidingWindowCache sınırı
+c.set_view_mode("continuous")
+c.set_fit_mode("width")
+for _sy in (0.0, 350.0, 900.0, 1400.0):
+    c.set_scroll_y(_sy)
+    app.processEvents()
+    c.grab()
+    assert len(w.engine.cached_page_indices) <= 4, w.engine.cached_page_indices
+
+w.rotate_page(2, 90)
+app.processEvents()
+assert len(w.engine.cached_page_indices) <= 4
+c.grab()
+
+# TopBar 123-124 / 240 çift sayfa etiketiyle bile tüm kademelerde sıfır çakışma doğrulaması
+w.top.set_page(122, 240, spread=(122, 123))
+for _rw2, _rh2 in ((1920, 1080), (1536, 864), (1280, 720), (960, 540)):
+    w.resize(_rw2, _rh2)
+    app.processEvents()
+    _vis2 = [b for b in w.top.findChildren(QAbstractButton) if b.isVisible()]
+    for _i1 in range(len(_vis2)):
+        _r_a = _vis2[_i1].rect().translated(_vis2[_i1].mapTo(w.top, QPoint(0, 0)))
+        assert _r_a.left() >= 0 and _r_a.right() <= w.top.width(), (_rw2, _vis2[_i1].text(), _r_a)
+        for _i2 in range(_i1 + 1, len(_vis2)):
+            _r_b = _vis2[_i2].rect().translated(_vis2[_i2].mapTo(w.top, QPoint(0, 0)))
+            assert not _r_a.intersects(_r_b), (_rw2, _vis2[_i1].text(), _vis2[_i2].text())
+w.resize(1920, 1080)
+w.set_two_page(False, persist=True)
+w.set_cover_page(False, persist=True)
+_qs_clean = QSettings("Hafizoglu", "TahtaPDF")
+_qs_clean.remove("view/two_page")
+_qs_clean.remove("view/cover_page")
+_qs_clean.sync()
+print("2 SAYFA YAN YANA, KAPAK ESLESMESI VE SLIDING WINDOW CACHE TESTLERI OK")
+
 w.ink.clear(); w.engine._structural_dirty = False
 _qs.remove("focus/action_mode")
 print("V1.3.0 HIBRIT OCR & AKILLI METIN YAMASI TESTLERI OK")

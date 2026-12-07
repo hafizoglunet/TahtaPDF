@@ -30,7 +30,7 @@ Etkileşimli tahtalarda PDF ders kitabı, soru bankası ve sunumlarla ders işle
 
 ## Öne Çıkan Özellikler
 
-- **Faz 1 (4 GB RAM) dostu:** Bellekte aynı anda en fazla 4 sayfa (`SlidingWindowCache`), kesintisiz dikey akış ve tek sayfa slayt görünümü.
+- **Faz 1 (4 GB RAM) dostu:** Bellekte aynı anda en fazla 4 sayfa (`SlidingWindowCache`), kesintisiz dikey akış, tek sayfa slayt ve **2 Sayfa Yan Yana (Çift Sayfa / Kitap Görünümü + İlk Sayfa Tek Kapak eşlemesi)**.
 - **Dokunmatik öncelikli arayüz:** 4K ve `%125 / %150 / %200` ölçekte çakışmayan 3 kademeli üst şerit, yüzen sunum hapı, metin giriş kutusu olmayan (sanal klavyeyi tetiklemeyen) pencereler.
 - **Kalem araçları:** 24 hazır + özel kalem rengi, 12 fosforlu rengi, hız duyarlı fırça/dolma/kaligrafi/kesik uçlar, ok/çizgi/dikdörtgen, lazer işaretçi, silgi.
 - **Sayfalar yan menüsü:** `QSplitter` ile daraltılıp genişletilebilir, PDF'i kesmeden kalan alana sığdırır; 80'lik bağımsız küçük resim önbelleği.

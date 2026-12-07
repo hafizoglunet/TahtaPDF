@@ -134,6 +134,8 @@ class MainWindow(QMainWindow):
         self.eraser_popup.clearPageRequested.connect(self.clear_page)
         self.view_popup = ViewPopup(self.stage)
         self.view_popup.viewModeRequested.connect(self._view_mode_requested)
+        self.view_popup.twoPageToggled.connect(self.set_two_page)
+        self.view_popup.coverModeToggled.connect(self.set_cover_page)
         self.view_popup.fitRequested.connect(self._fit_requested)
         self.view_popup.warmToggled.connect(self._warm_toggled)
         self.focus_popup = FocusModePopup(self.stage)
@@ -166,6 +168,8 @@ class MainWindow(QMainWindow):
             self.focus_action_mode = "ask"
         self.canvas.eraser_px = ERASER_SIZES.get(str(_qs.value("eraser/size", "normal")), 20.0)
         self.canvas.warm_paper = str(_qs.value("view/warm_paper", "false")).lower() in ("true", "1")
+        self.canvas.two_page = str(_qs.value("view/two_page", "false")).lower() in ("true", "1")
+        self.canvas.cover_page = str(_qs.value("view/cover_page", "false")).lower() in ("true", "1")
         saved_extra = str(_qs.value("pen/extra_color", "#0F172A"))
         self.extra_pen_color = saved_extra if (saved_extra.startswith("#") and len(saved_extra) == 7) else "#0F172A"
         if self.canvas.pen_cfg["color"].upper() not in ("#EF4444", "#38BDF8", "#FACC15"):
@@ -181,6 +185,7 @@ class MainWindow(QMainWindow):
         t.nextClicked.connect(self.canvas.next_page)
         t.pageNumClicked.connect(lambda: self.open_numpad(self.top.page_btn))
         t.fitClicked.connect(lambda: self.toggle_view_popup(self.top._fit))
+        t.twoPageClicked.connect(self.toggle_two_page)
         t.curtainClicked.connect(self.toggle_curtain)
         t.toolSelected.connect(lambda k: self.on_tool_tap(k, self.top._tools.get(k)))
         t.colorSelected.connect(self.set_color)
@@ -209,6 +214,8 @@ class MainWindow(QMainWindow):
         c.openRequested.connect(self.open_dialog)
         c.focusChanged.connect(self._on_focus_changed)
         c.fitChanged.connect(lambda m: self.top.set_fit_icon(m == "width"))
+        c.twoPageChanged.connect(lambda _on: self._sync())
+        c.coverPageChanged.connect(lambda _on: self._sync())
         c.inkChanged.connect(self._on_ink_changed)
         c.regionSelected.connect(self._on_region_selected)
         c.patchTapped.connect(self._on_patch_tapped)
@@ -216,6 +223,7 @@ class MainWindow(QMainWindow):
 
         self.numpad.page_selected.connect(self.canvas.go_to)
         self.numpad.view_mode_selected.connect(self._view_mode_requested)
+        self.numpad.two_page_toggled.connect(self.set_two_page)
         d = self.drawer
         d.pageSelected.connect(self.canvas.go_to)
         d.closeRequested.connect(self.drawer.hide)
@@ -275,8 +283,13 @@ class MainWindow(QMainWindow):
         total = self._total()
         page = self.canvas.page
         self.color = self._color_key()
-        self.top.sync(self.tool, self.color, self._focus_armed(), page, total)
-        self.pill.sync(self.tool, self.color, self._focus_armed(), page, total)
+        sp = (
+            self.canvas.spread_pages_for(page)
+            if (self.canvas.two_page and not self.canvas.focus_active and total > 0)
+            else None
+        )
+        self.top.sync(self.tool, self.color, self._focus_armed(), page, total, spread=sp, two_page=self.canvas.two_page)
+        self.pill.sync(self.tool, self.color, self._focus_armed(), page, total, spread=sp)
 
     def _focus_armed(self) -> bool:
         return self.canvas.focus_active or self.tool == "focus"
@@ -368,6 +381,16 @@ class MainWindow(QMainWindow):
         pp.open_for(self._eraser_key())
         self._place_popup(pp, anchor)
 
+    def _reopen_view_popup_if_visible(self) -> None:
+        if self.view_popup.isVisible():
+            self.view_popup.open_for(
+                self.canvas.fit_mode,
+                self.canvas.warm_paper,
+                self.canvas.view_mode,
+                self.canvas.two_page,
+                self.canvas.cover_page,
+            )
+
     def toggle_view_popup(self, anchor) -> None:
         pp = self.view_popup
         if pp.isVisible():
@@ -376,7 +399,13 @@ class MainWindow(QMainWindow):
         self.pen_popup.hide()
         self.eraser_popup.hide()
         self.focus_popup.hide()
-        pp.open_for(self.canvas.fit_mode, self.canvas.warm_paper, self.canvas.view_mode)
+        pp.open_for(
+            self.canvas.fit_mode,
+            self.canvas.warm_paper,
+            self.canvas.view_mode,
+            self.canvas.two_page,
+            self.canvas.cover_page,
+        )
         self._place_popup(pp, anchor)
 
     def toggle_focus_popup(self, anchor) -> None:
@@ -428,13 +457,46 @@ class MainWindow(QMainWindow):
 
     def set_view_mode(self, mode: str) -> None:
         self.canvas.set_view_mode(mode)
-        if self.view_popup.isVisible():
-            self.view_popup.open_for(self.canvas.fit_mode, self.canvas.warm_paper, self.canvas.view_mode)
+        self._reopen_view_popup_if_visible()
+
+    def set_two_page(self, on: bool, persist: bool = True) -> None:
+        flag = bool(on)
+        self.canvas.set_two_page(flag)
+        self.top.set_two_page(flag)
+        if persist:
+            qs = QSettings("Hafizoglu", "TahtaPDF")
+            qs.setValue("view/two_page", flag)
+            qs.sync()
+        self._reopen_view_popup_if_visible()
+        self._sync()
+        self.toast.show_text("Görünüm: 2 Sayfa Yan Yana" if flag else "Görünüm: Tek Sayfa", 1800)
+
+    def toggle_two_page(self) -> bool:
+        self.set_two_page(not self.canvas.two_page)
+        return self.canvas.two_page
+
+    def set_cover_page(self, on: bool, persist: bool = True) -> None:
+        flag = bool(on)
+        self.canvas.set_cover_page(flag)
+        if persist:
+            qs = QSettings("Hafizoglu", "TahtaPDF")
+            qs.setValue("view/cover_page", flag)
+            qs.sync()
+        self._reopen_view_popup_if_visible()
+        self._sync()
+        self.toast.show_text(
+            "Kapak eşlemesi: 1. sayfa tek kapak (1 | 2-3)" if flag else "Kapak eşlemesi: doğrudan ikili (1-2 | 3-4)",
+            1800,
+        )
+
+    def toggle_cover_page(self) -> bool:
+        self.set_cover_page(not self.canvas.cover_page)
+        return self.canvas.cover_page
 
     def _fit_requested(self, mode: str) -> None:
         self.canvas.set_fit_mode(mode)
         self.top.set_fit_icon(mode == "width")
-        self.view_popup.open_for(self.canvas.fit_mode, self.canvas.warm_paper, self.canvas.view_mode)
+        self._reopen_view_popup_if_visible()
 
     def _warm_toggled(self, on: bool) -> None:
         self.canvas.warm_paper = bool(on)
@@ -821,7 +883,10 @@ class MainWindow(QMainWindow):
     def _nav(self, d: int) -> None:
         if self.numpad.isVisible():
             return
-        self.canvas.go_to(self.canvas.page + d)
+        if d > 0:
+            self.canvas.next_page()
+        else:
+            self.canvas.prev_page()
 
     def on_escape(self) -> None:
         if (
@@ -847,7 +912,13 @@ class MainWindow(QMainWindow):
     def open_numpad(self, anchor: QWidget) -> None:
         if not self.engine.is_open:
             return
-        self.numpad.open_for_widget(anchor, self.canvas.page + 1, self._total(), self.canvas.view_mode)
+        self.numpad.open_for_widget(
+            anchor,
+            self.canvas.page + 1,
+            self._total(),
+            self.canvas.view_mode,
+            self.canvas.two_page,
+        )
         self.numpad.raise_()
 
     def _max_drawer_width(self) -> int:
@@ -911,6 +982,8 @@ class MainWindow(QMainWindow):
             self._restoring_drawer = False
         if self.engine.is_open:
             self.canvas._settle.stop()
+            if self.canvas.fit_mode != "custom" and not self.canvas.focus_active:
+                self.canvas._apply_fit(align_page=self.canvas.page, preserve_scroll=True)
             self.canvas._refresh()
 
     def _on_drawer_hidden(self) -> None:
@@ -920,6 +993,8 @@ class MainWindow(QMainWindow):
     def _refit_after_drawer_hide(self) -> None:
         if self.engine.is_open:
             self.canvas._settle.stop()
+            if self.canvas.fit_mode != "custom" and not self.canvas.focus_active:
+                self.canvas._apply_fit(align_page=self.canvas.page, preserve_scroll=True)
             self.canvas._refresh()
 
     def toggle_drawer(self) -> None:
