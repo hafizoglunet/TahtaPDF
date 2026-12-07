@@ -2,6 +2,8 @@
 
 **MEB etkileşimli tahtaları ve Pardus ETAP 23 için dokunmatik, çevrimdışı çalışan PDF ders ve sunum uygulaması.**
 
+![TahtaPDF v1.3.1 — Pardus & ETAP 23 Çevrimdışı PDF ve Ders Stüdyosu](docs/images/01_tahtapdf_kapak_banner.png)
+
 - **Sürüm:** 1.3.1
 - **Lisans:** [GNU AGPL-3.0-or-later](LICENSE) — özgür / açık kaynak yazılım
 - **Geliştirici:** Mahmut HAFIZOĞLU — <https://www.hafizoglu.net>
@@ -38,6 +40,16 @@ Etkileşimli tahtalarda PDF ders kitabı, soru bankası ve sunumlarla ders işle
 - **Sayfa düzenleme:** Boş / kareli / çizgili sayfa ekleme, başka PDF'ten sayfa ekleme, döndürme, taşıma, çoklu silme.
 - **Pardus entegrasyonu:** Masaüstü kısayolu ve isteğe bağlı varsayılan PDF okuyucu kaydı.
 - **Gizlilik:** Uygulama arka planda internete bağlanmaz. Yalnızca kullanıcı **Bilgi → Güncelleme Kontrol Et** düğmesine bastığında `https://www.hafizoglu.net/versiyon/tahtapdf.json` dosyasını okur.
+
+## Ekran Görüntüleri
+
+| 2 Sayfa Yan Yana (Çift Sayfa / Kitap Görünümü) | Kalem Kutusu (24 Renk) ve Sayfalar Yan Menüsü |
+| :---: | :---: |
+| ![2 Sayfa Yan Yana ve Kapak Eşlemesi](docs/images/02_tahtapdf_2_sayfa_yan_yana.png) | ![24 Renkli Kalem Kutusu ve Sayfalar Menüsü](docs/images/03_tahtapdf_kalem_ve_sayfa_menusu.png) |
+| **Soru Odaklama, Kronometre ve Karekod (QR) Algılama** | **Çevrimdışı Türkçe OCR ve Sınıf Perdesi** |
+| ![Soru Odaklama ve Kronometre](docs/images/04_tahtapdf_soru_odaklama_kronometre.png) | ![Çevrimdışı Türkçe OCR ve Sınıf Perdesi](docs/images/05_tahtapdf_turkce_ocr_ve_perde.png) |
+
+![TahtaPDF v1.3.1 Özellik Özeti İnfografiği](docs/images/06_tahtapdf_ozellikler_infografik.png)
 
 ## Sistem Gereksinimleri
 
