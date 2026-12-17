@@ -829,11 +829,18 @@ def app_icon_image(size: int = 512) -> QImage:
     return _APP_IMG.scaled(size, size, Qt.KeepAspectRatio, Qt.SmoothTransformation)
 
 
+_CACHED_APP_ICON: Optional[QIcon] = None
+
+
 def app_icon() -> QIcon:
-    """512 px ana görselden 256..16 px katmanlı QIcon."""
+    """512 px ana görselden 256..16 px katmanlı QIcon (tek sefer üretilip önbellekte tutulur)."""
+    global _CACHED_APP_ICON
+    if _CACHED_APP_ICON is not None:
+        return _CACHED_APP_ICON
     icon = QIcon()
     for sz in (512, 256, 128, 64, 48, 32, 24, 16):
         icon.addPixmap(QPixmap.fromImage(app_icon_image(sz)))
+    _CACHED_APP_ICON = icon
     return icon
 
 

@@ -2,6 +2,16 @@
 
 Biçim: [Keep a Changelog](https://keepachangelog.com/tr-TR/1.1.0/) · Sürümleme: [SemVer](https://semver.org/lang/tr/)
 
+## [1.3.2] — 2026-12-17
+
+### Eklendi
+- **Kompakt Altlı Üstlü `+/-` Yakınlaştırma Bloğu:** Üst şeritte `Sığdır ▾` ile `2 Sayfa` düğmeleri arasına dar, dokunmatik dostu ve tüm duyarlı kademelere (`4K`, `%125`, `%150`, `%200`) uyumlu altlı üstlü `+` (Yakınlaştır) / `-` (Uzaklaştır) kontrolü eklendi.
+- **Sunum Modunda Taşınabilir Küçültülmüş Kapsül:** Ek buton eklemeden doğrudan küçültülmüş kapsül üzerinde `< 8 px` kısa dokunuşla genişletme, `>= 8 px` basılı tutup sürüklemeyle ekran sınırları içinde serbest taşıma, `⋮⋮` 6 noktalı tutamaç ipucu ve el imleci geri bildirimi eklendi.
+- **İletişim ve Paket Bakım E-postası:** `hafizoglumhmt@gmail.com` adresi **Bilgi / Hakkında** penceresine, `.deb` `Maintainer:` / DEP-5 `Upstream-Contact:` alanlarına ve proje belgelerine işlendi.
+
+### İyileştirildi
+- **Açılış ve Büyük PDF Yükleme Performansı:** Ağır modüller (`PyMuPDF/fitz`, OCR, QR, çoklu biçim dönüştürücüler ve diyaloglar) ihtiyaç anına (lazy-import) alındı; büyük PDF'lerde hızlı sayfa boyutu okuma, `QListWidget` tekbiçim satır düzeni ve arka plan USB taramasıyla ilk pencere açılışı ve dosya yükleme tepkisi hızlandırıldı.
+
 ## [1.3.1] — 2026-12-07
 
 ### Eklendi

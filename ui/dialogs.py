@@ -10,7 +10,6 @@ import sys
 import threading
 from typing import Optional
 
-import fitz
 from PyQt5.QtCore import QT_VERSION_STR, QSettings, QUrl, Qt
 from PyQt5.QtCore import pyqtSignal
 from PyQt5.QtGui import QDesktopServices, QGuiApplication
@@ -34,6 +33,7 @@ from PyQt5.QtWidgets import (
 from core import (
     APP_AUTHOR,
     APP_COPYRIGHT,
+    APP_EMAIL,
     APP_LICENSE,
     APP_LICENSE_NAME,
     APP_NAME,
@@ -41,8 +41,6 @@ from core import (
     APP_VERSION,
     APP_WEBSITE,
 )
-from core.ocr_patch_engine import get_tesseract_status
-from core.qr_link_helper import open_external_url
 from core.system_integration import (
     create_desktop_shortcut,
     has_desktop_shortcut,
@@ -50,8 +48,12 @@ from core.system_integration import (
     is_linux_platform,
     set_as_default_pdf_reader,
 )
-from core.updater import check_update_details
 from ui.icons import make_app_logo_pixmap
+
+
+def _open_url(url: str) -> bool:
+    from core.qr_link_helper import open_external_url
+    return bool(open_external_url(url))
 
 
 WEBSITE_URL = "https://" + APP_WEBSITE  # https://www.hafizoglu.net
@@ -118,7 +120,7 @@ class LicenseDialog(QDialog):
         src_btn = QPushButton("💻 Kaynak Kodu Sayfasını Aç", self)
         src_btn.setMinimumHeight(46)
         src_btn.setFocusPolicy(Qt.NoFocus)
-        src_btn.clicked.connect(lambda: open_external_url(APP_SOURCE_URL))
+        src_btn.clicked.connect(lambda: _open_url(APP_SOURCE_URL))
         row.addWidget(src_btn)
         row.addStretch(1)
         close_btn = QPushButton("Kapat", self)
@@ -190,6 +192,7 @@ class AboutDialog(QDialog):
         fetch = UPDATE_FETCH
 
         def work() -> None:
+            from core.updater import check_update_details
             st, msg, durl = check_update_details(APP_VERSION, fetch)
             try:
                 self.updateResult.emit(st, msg, durl)
@@ -220,6 +223,12 @@ class AboutDialog(QDialog):
         self.update_lbl.setVisible(bool(msg))
         self.download_update_btn.setVisible(status == "new")
         self._relayout_dialog()
+
+    def _copy_email(self) -> None:
+        cb = QGuiApplication.clipboard()
+        if cb is not None:
+            cb.setText(APP_EMAIL)
+        self.copy_email_btn.setText("✓ Kopyalandı")
 
     def _build_ui(self) -> None:
         dpr = self.devicePixelRatioF() if hasattr(self, "devicePixelRatioF") else 1.0
@@ -298,10 +307,33 @@ class AboutDialog(QDialog):
             "QPushButton:hover { background-color: #1D4ED8; }"
         )
         visit_btn.clicked.connect(
-            lambda: open_external_url(WEBSITE_URL)
+            lambda: _open_url(WEBSITE_URL)
         )
         web_row.addWidget(visit_btn)
         credit_layout.addLayout(web_row)
+
+        mail_row = QHBoxLayout()
+        self.email_lbl = QLabel(
+            "<span style='color:#94A3B8; font-size:12px;'>İLETİŞİM:</span> "
+            "<span style='color:#E2E8F0; font-size:13px; font-weight:700;'>{}</span>".format(APP_EMAIL),
+            credit_card,
+        )
+        self.email_lbl.setFocusPolicy(Qt.NoFocus)
+        self.email_lbl.setTextInteractionFlags(Qt.NoTextInteraction)
+        mail_row.addWidget(self.email_lbl, 1)
+
+        self.copy_email_btn = QPushButton("📧 E-posta Kopyala", credit_card)
+        self.copy_email_btn.setMinimumHeight(38)
+        self.copy_email_btn.setFocusPolicy(Qt.NoFocus)
+        self.copy_email_btn.setCursor(Qt.PointingHandCursor)
+        self.copy_email_btn.setStyleSheet(
+            "QPushButton { background-color: #1E293B; color: #E2E8F0; border-radius: 7px; "
+            "padding: 5px 12px; font-size: 12px; font-weight: 700; border: 1px solid #475569; }"
+            "QPushButton:hover { background-color: #334155; }"
+        )
+        self.copy_email_btn.clicked.connect(self._copy_email)
+        mail_row.addWidget(self.copy_email_btn)
+        credit_layout.addLayout(mail_row)
         layout.addWidget(credit_card)
 
         # Lisans (GPLv3/AGPLv3 madde 5(d) "Uygun Yasal Bildirimler") ve kaynak kodu erişimi
@@ -337,7 +369,7 @@ class AboutDialog(QDialog):
             )
             lic_btns.addWidget(b, 1)
         self.license_btn.clicked.connect(lambda: LicenseDialog(self).exec_())
-        self.source_btn.clicked.connect(lambda: open_external_url(APP_SOURCE_URL))
+        self.source_btn.clicked.connect(lambda: _open_url(APP_SOURCE_URL))
         lic_lay.addLayout(lic_btns)
         layout.addWidget(lic_box)
 
@@ -345,6 +377,8 @@ class AboutDialog(QDialog):
         py_ver = "{}.{}.{}".format(
             sys.version_info[0], sys.version_info[1], sys.version_info[2]
         )
+        import fitz
+        from core.ocr_patch_engine import get_tesseract_status
         fitz_short = "PyMuPDF %s" % (getattr(fitz, "pymupdf_version", None)
                                      or getattr(fitz, "VersionBind", None)
                                      or getattr(fitz, "__version__", "?"))
@@ -437,7 +471,7 @@ class AboutDialog(QDialog):
             "font-size: 14px; font-weight: 700; padding: 6px 16px; border: none; }"
             "QPushButton:hover { background-color: #15803D; }"
         )
-        self.download_update_btn.clicked.connect(lambda: open_external_url(self._latest_download_url))
+        self.download_update_btn.clicked.connect(lambda: _open_url(self._latest_download_url))
         self.download_update_btn.hide()
         upd_btns.addWidget(self.download_update_btn)
         upd_btns.addStretch(1)
@@ -1088,5 +1122,5 @@ class LinkOpenDialog(QDialog):
         self.accept()
 
     def _on_open(self) -> None:
-        self.opened = open_external_url(self.raw_value)
+        self.opened = _open_url(self.raw_value)
         self.accept()

@@ -8,9 +8,11 @@ Genişlik 196 px, yükseklik <= 500 px. Küçültülünce [ ➕ Araçlar | ✖ B
 """
 from __future__ import annotations
 
+import math
 from typing import Optional
 
-from PyQt5.QtCore import QPoint, QSettings, QSize, Qt, pyqtSignal
+from PyQt5.QtCore import QPoint, QPointF, QSettings, QSize, Qt, pyqtSignal
+from PyQt5.QtGui import QColor, QPainter
 from PyQt5.QtWidgets import (QFrame, QGraphicsOpacityEffect, QGridLayout, QHBoxLayout, QPushButton,
                              QToolButton, QVBoxLayout, QWidget)
 
@@ -26,6 +28,88 @@ BODY_W = PILL_W - 2 * MARGIN                 # 180
 COL_W = (BODY_W - 5) // 2                    # 87
 OPACITY_LEVELS = [1.0, 0.70, 0.45, 0.25]     # %100 -> %70 -> %45 -> %25 (Bitir hep görünür kalır)
 SETTINGS_KEY = "presentation/pill_opacity"
+MINI_DRAG_THRESHOLD_PX = 8.0
+MINI_DRAG_TOOLTIP = "Araçları açmak için dokunun • Taşımak için basılı tutup sürükleyin"
+
+
+class _MiniToolsButton(QToolButton):
+    """Küçültülmüş kapsülde ek buton olmadan hem tıklama (< 8 px -> genişlet) hem sürükleme (>= 8 px -> taşı) sağlar."""
+
+    def __init__(self, parent: QWidget, pill: "PresentationPill") -> None:
+        super().__init__(parent)
+        self._pill = pill
+        self._press_global = QPoint()
+        self._pill_start = QPoint()
+        self._pressed = False
+        self._dragging = False
+        self.setObjectName("MiniToolsBtn")
+        self.setCursor(Qt.OpenHandCursor)
+        self.setToolTip(MINI_DRAG_TOOLTIP)
+
+    @property
+    def is_dragging(self) -> bool:
+        return self._dragging
+
+    def enterEvent(self, e) -> None:  # noqa: N802
+        if not self._dragging:
+            self.setCursor(Qt.OpenHandCursor)
+        self.update()
+        super().enterEvent(e)
+
+    def leaveEvent(self, e) -> None:  # noqa: N802
+        self.update()
+        super().leaveEvent(e)
+
+    def mousePressEvent(self, e) -> None:  # noqa: N802
+        if e.button() == Qt.LeftButton:
+            self._press_global = e.globalPos()
+            self._pill_start = self._pill.pos()
+            self._pressed = True
+            self._dragging = False
+        super().mousePressEvent(e)
+
+    def mouseMoveEvent(self, e) -> None:  # noqa: N802
+        if self._pressed and (e.buttons() & Qt.LeftButton):
+            delta = e.globalPos() - self._press_global
+            if not self._dragging and math.hypot(delta.x(), delta.y()) >= MINI_DRAG_THRESHOLD_PX:
+                self._dragging = True
+                self.setDown(False)
+                self.setCursor(Qt.ClosedHandCursor)
+                self._pill.setCursor(Qt.ClosedHandCursor)
+                self.update()
+            if self._dragging:
+                self._pill.move_mini_to(self._pill_start + delta)
+                e.accept()
+                return
+        super().mouseMoveEvent(e)
+
+    def mouseReleaseEvent(self, e) -> None:  # noqa: N802
+        was_dragging = self._dragging
+        self._pressed = False
+        self._dragging = False
+        self.setCursor(Qt.OpenHandCursor)
+        if self._pill.minimized:
+            self._pill.setCursor(Qt.OpenHandCursor)
+        self.update()
+        if was_dragging:
+            self.setDown(False)
+            e.accept()
+            return
+        super().mouseReleaseEvent(e)
+
+    def paintEvent(self, e) -> None:  # noqa: N802
+        super().paintEvent(e)
+        p = QPainter(self)
+        p.setRenderHint(QPainter.Antialiasing, True)
+        p.setPen(Qt.NoPen)
+        active = self._dragging or self.underMouse()
+        p.setBrush(QColor("#38BDF8" if active else "#94A3B8"))
+        cy = self.height() / 2.0
+        r = 1.35
+        for gx in (5.5, 9.2):
+            for gy in (cy - 6.0, cy, cy + 6.0):
+                p.drawEllipse(QPointF(gx, gy), r, r)
+        p.end()
 
 
 class _DragHandle(QToolButton):
@@ -70,6 +154,11 @@ class PresentationPill(QFrame):
         self.edge = "right"
         self.minimized = False
         self._y: Optional[int] = None
+        self._mini_pos: Optional[QPoint] = None
+        self._frame_press_global = QPoint()
+        self._frame_pill_start = QPoint()
+        self._frame_pressed = False
+        self._frame_dragging = False
         self._tools: dict[str, QToolButton] = {}
         self._dots: dict[str, ColorDot] = {}
         d = dpr_of(self)
@@ -78,15 +167,16 @@ class PresentationPill(QFrame):
         root.setContentsMargins(MARGIN, MARGIN, MARGIN, MARGIN)
         root.setSpacing(0)
 
-        # ---- küçültülmüş kapsül: [ ➕ Araçlar | ✖ Bitir ]
+        # ---- küçültülmüş kapsül: [ ⋮⋮ ➕ Araçlar | ✖ Bitir ] (ek taşıma butonu YOK)
         self.mini = QWidget(self)
         mh = QHBoxLayout(self.mini)
         mh.setContentsMargins(0, 0, 0, 0)
         mh.setSpacing(8)
         half = (BODY_W - 8) // 2
-        self.tools_btn = QToolButton(self.mini)
-        self._style(self.tools_btn, "util", "Araçlar", "plus", half, 56, d, 18,
+        self.tools_btn = _MiniToolsButton(self.mini, self)
+        self._style(self.tools_btn, "util", "Araçlar", "plus", half, 56, d, 16,
                     style=Qt.ToolButtonTextBesideIcon)
+        self.tools_btn.setToolTip(MINI_DRAG_TOOLTIP)
         self.tools_btn.clicked.connect(lambda: self.set_minimized(False))
         mh.addWidget(self.tools_btn)
         self.mini_finish = self._finish_btn(self.mini, half, "✖ Bitir")
@@ -292,24 +382,90 @@ class PresentationPill(QFrame):
 
     def set_minimized(self, mini: bool) -> None:
         self.minimized = mini
+        if not mini:
+            self._mini_pos = None
+            self.setCursor(Qt.ArrowCursor)
+            self.setToolTip("")
+        else:
+            self.setCursor(Qt.OpenHandCursor)
+            self.setToolTip(MINI_DRAG_TOOLTIP)
         self.body.setVisible(not mini)
         self.mini.setVisible(mini)
         self.layout().activate()
         self.setFixedSize(PILL_W, self.layout().sizeHint().height())
         self.clamp_to_parent()
 
+    # ---------------------------------------------------------------- küçültülmüş gövde sürükleme / dokunma
+    def mousePressEvent(self, e) -> None:  # noqa: N802
+        if self.minimized and e.button() == Qt.LeftButton:
+            self._frame_press_global = e.globalPos()
+            self._frame_pill_start = self.pos()
+            self._frame_pressed = True
+            self._frame_dragging = False
+            e.accept()
+            return
+        super().mousePressEvent(e)
+
+    def mouseMoveEvent(self, e) -> None:  # noqa: N802
+        if self.minimized and self._frame_pressed and (e.buttons() & Qt.LeftButton):
+            delta = e.globalPos() - self._frame_press_global
+            if not self._frame_dragging and math.hypot(delta.x(), delta.y()) >= MINI_DRAG_THRESHOLD_PX:
+                self._frame_dragging = True
+                self.setCursor(Qt.ClosedHandCursor)
+            if self._frame_dragging:
+                self.move_mini_to(self._frame_pill_start + delta)
+            e.accept()
+            return
+        super().mouseMoveEvent(e)
+
+    def mouseReleaseEvent(self, e) -> None:  # noqa: N802
+        if self.minimized and self._frame_pressed:
+            was_dragging = self._frame_dragging
+            self._frame_pressed = False
+            self._frame_dragging = False
+            self.setCursor(Qt.OpenHandCursor)
+            if not was_dragging and e.button() == Qt.LeftButton:
+                self.set_minimized(False)
+            e.accept()
+            return
+        super().mouseReleaseEvent(e)
+
     # ---------------------------------------------------------------- konum
+    def move_mini_to(self, pos: QPoint) -> None:
+        """Küçültülmüş kapsülü ekranın herhangi bir noktasına (kenar payı korunarak) akıcı taşır."""
+        p = self.parentWidget()
+        if p is None:
+            return
+        max_x = max(EDGE_MARGIN, p.width() - self.width() - EDGE_MARGIN)
+        max_y = max(EDGE_MARGIN, p.height() - self.height() - EDGE_MARGIN)
+        x = max(EDGE_MARGIN, min(pos.x(), max_x))
+        y = max(EDGE_MARGIN, min(pos.y(), max_y))
+        self._mini_pos = QPoint(x, y)
+        self._y = y
+        self.edge = "left" if (x + self.width() / 2.0) < (p.width() / 2.0) else "right"
+        self.move(x, y)
+        self.raise_()
+
     def clamp_to_parent(self) -> None:
-        """Hapı kenar yapışmasına göre konumlar ve her zaman pencere sınırlarından >= 20 px içeride tutar."""
+        """Hapı konumlar ve her zaman pencere sınırlarından >= 20 px içeride tutar."""
         p = self.parentWidget()
         if p is None:
             return
         w, h = self.width(), self.height()
+        max_x = max(EDGE_MARGIN, p.width() - w - EDGE_MARGIN)
+        max_y = max(EDGE_MARGIN, p.height() - h - EDGE_MARGIN)
+        if self.minimized and self._mini_pos is not None:
+            x = max(EDGE_MARGIN, min(self._mini_pos.x(), max_x))
+            y = max(EDGE_MARGIN, min(self._mini_pos.y(), max_y))
+            self._mini_pos = QPoint(x, y)
+            self._y = y
+            self.move(x, y)
+            self.raise_()
+            return
         y = (p.height() - h) // 2 if self._y is None else self._y
-        y = max(EDGE_MARGIN, min(y, p.height() - h - EDGE_MARGIN))
+        y = max(EDGE_MARGIN, min(y, max_y))
         self._y = y
-        x = EDGE_MARGIN if self.edge == "left" else p.width() - w - EDGE_MARGIN
-        x = max(EDGE_MARGIN, x)
+        x = EDGE_MARGIN if self.edge == "left" else max_x
         self.move(x, y)
         self.raise_()
 
@@ -317,16 +473,18 @@ class PresentationPill(QFrame):
 
     def move_within_parent(self, pos: QPoint) -> None:
         p = self.parentWidget()
-        x = max(EDGE_MARGIN, min(pos.x(), p.width() - self.width() - EDGE_MARGIN))
-        y = max(EDGE_MARGIN, min(pos.y(), p.height() - self.height() - EDGE_MARGIN))
+        x = max(EDGE_MARGIN, min(pos.x(), max(EDGE_MARGIN, p.width() - self.width() - EDGE_MARGIN)))
+        y = max(EDGE_MARGIN, min(pos.y(), max(EDGE_MARGIN, p.height() - self.height() - EDGE_MARGIN)))
         self.move(x, y)
 
     def snap_to_edge(self) -> None:
         p = self.parentWidget()
+        self._mini_pos = None
         self.edge = "left" if self.geometry().center().x() < p.width() / 2 else "right"
         self._y = self.y()
         self.clamp_to_parent()
 
     def swap_edge(self) -> None:
+        self._mini_pos = None
         self.edge = "left" if self.edge == "right" else "right"
         self.clamp_to_parent()

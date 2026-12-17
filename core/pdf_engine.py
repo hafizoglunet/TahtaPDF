@@ -13,9 +13,20 @@ import os
 import shutil
 from typing import Dict, List, Optional, Sequence, Set, Tuple
 
-import fitz
 from PyQt5.QtCore import QObject, QRectF, QSizeF, QTimer, pyqtSignal
 from PyQt5.QtGui import QImage, QPixmap
+
+
+_FITZ_MOD = None
+
+
+def _get_fitz():
+    """PyMuPDF (fitz) C++ kütüphanesini ilk belge işlemine kadar gecikmeli (lazy) yükler."""
+    global _FITZ_MOD
+    if _FITZ_MOD is None:
+        import fitz as _f
+        _FITZ_MOD = _f
+    return _FITZ_MOD
 
 
 # 4 GB RAM'li Faz 1 tahtaları korurken 4K / kesirli HiDPI netliği sunan tek sayfa üst piksel kenar sınırı:
@@ -33,7 +44,7 @@ class FitzCompat(object):
 
     @staticmethod
     def open_document(file_path: str):
-        return fitz.open(file_path)
+        return _get_fitz().open(file_path)
 
     @staticmethod
     def get_page_count(doc) -> int:
@@ -63,6 +74,24 @@ class FitzCompat(object):
         return QRectF(float(rect.x0), float(rect.y0), float(rect.width), float(rect.height))
 
     @staticmethod
+    def fast_page_size(doc, page_index: int) -> QSizeF:
+        """Sayfa içerik ağacını yüklemeden (load_page olmadan) PDF sayfa boyutunu çok hızlı okur."""
+        try:
+            if hasattr(doc, "page_cropbox"):
+                cb = doc.page_cropbox(page_index)
+                w, h = float(cb.width), float(cb.height)
+                rot = int(doc.page_rotation(page_index)) % 360 if hasattr(doc, "page_rotation") else 0
+                if rot in (90, 270):
+                    w, h = h, w
+                if w > 0.5 and h > 0.5:
+                    return QSizeF(max(1.0, w), max(1.0, h))
+        except Exception:
+            pass
+        page = FitzCompat.load_page(doc, page_index)
+        rect = FitzCompat.get_page_rect(page)
+        return QSizeF(max(1.0, rect.width()), max(1.0, rect.height()))
+
+    @staticmethod
     def render_pixmap(
         page,
         scale_x: float,
@@ -70,7 +99,8 @@ class FitzCompat(object):
         clip_rect: Optional[QRectF] = None,
         alpha: bool = False,
     ):
-        matrix = fitz.Matrix(scale_x, scale_y)
+        _f = _get_fitz()
+        matrix = _f.Matrix(scale_x, scale_y)
         fitz_clip = None
         if clip_rect is not None and not clip_rect.isEmpty():
             page_bounds = page.rect
@@ -79,7 +109,7 @@ class FitzCompat(object):
             x1 = min(float(page_bounds.x1), float(clip_rect.right()))
             y1 = min(float(page_bounds.y1), float(clip_rect.bottom()))
             if x1 > x0 and y1 > y0:
-                fitz_clip = fitz.Rect(x0, y0, x1, y1)
+                fitz_clip = _f.Rect(x0, y0, x1, y1)
 
         if hasattr(page, "get_pixmap"):
             return page.get_pixmap(matrix=matrix, clip=fitz_clip, alpha=alpha)
@@ -238,6 +268,7 @@ class PdfEngine(QObject):
     document_loaded = pyqtSignal(str, int)          # (dosya_yolu, toplam_sayfa)
     document_closed = pyqtSignal()
     neighbor_cached = pyqtSignal(int)               # ön-hazırlanan sayfa indeksi
+    page_rects_refined = pyqtSignal()               # büyük PDF'lerde arka plan sayfa boyutu güncellemesi
 
     def __init__(self, parent: Optional[QObject] = None) -> None:
         super(PdfEngine, self).__init__(parent)
@@ -253,6 +284,7 @@ class PdfEngine(QObject):
         self._cache = SlidingWindowCache()
         self._page_size_cache = {}  # type: Dict[int, QSizeF]
         self._page_rects = []  # type: List[QSizeF]
+        self._rects_generation = 0
         self._prefetch_generation = 0
         self._prefetch_queue = []  # type: List[int]
 
@@ -293,16 +325,40 @@ class PdfEngine(QObject):
         return list(self._page_rects)
 
     def _rebuild_page_rects(self) -> None:
+        self._rects_generation += 1
+        gen = self._rects_generation
         self._page_size_cache.clear()
         self._page_rects = []
         if not self.is_open:
             return
-        for idx in range(self._page_count):
-            page = FitzCompat.load_page(self._doc, idx)
-            rect = FitzCompat.get_page_rect(page)
-            sz = QSizeF(max(1.0, rect.width()), max(1.0, rect.height()))
+        sync_limit = self._page_count if self._page_count <= 96 else 64
+        for idx in range(sync_limit):
+            sz = FitzCompat.fast_page_size(self._doc, idx)
             self._page_rects.append(sz)
             self._page_size_cache[idx] = sz
+        if sync_limit < self._page_count:
+            ref_sz = self._page_rects[0] if self._page_rects else QSizeF(595.0, 842.0)
+            self._page_rects.extend([QSizeF(ref_sz)] * (self._page_count - sync_limit))
+            QTimer.singleShot(0, lambda g=gen, st=sync_limit: self._refine_page_rects_chunk(g, st))
+
+    def _refine_page_rects_chunk(self, gen: int, start_idx: int) -> None:
+        if gen != self._rects_generation or not self.is_open:
+            return
+        end_idx = min(self._page_count, start_idx + 128)
+        changed = False
+        for idx in range(start_idx, end_idx):
+            sz = self._page_size_cache.get(idx)
+            if sz is None:
+                sz = FitzCompat.fast_page_size(self._doc, idx)
+                self._page_size_cache[idx] = sz
+            old = self._page_rects[idx]
+            if abs(old.width() - sz.width()) > 0.25 or abs(old.height() - sz.height()) > 0.25:
+                self._page_rects[idx] = sz
+                changed = True
+        if changed:
+            self.page_rects_refined.emit()
+        if end_idx < self._page_count and gen == self._rects_generation:
+            QTimer.singleShot(0, lambda g=gen, st=end_idx: self._refine_page_rects_chunk(g, st))
 
     def open_files(self, file_paths: Sequence[str]) -> Tuple[bool, str]:
         """Bir veya birden fazla desteklenen dosyayı (PDF, EPUB, görseller, CBZ/CBR vb.) açar."""
@@ -354,6 +410,7 @@ class PdfEngine(QObject):
 
     def close(self) -> None:
         """Açık belgeyi kapatır, geçici dönüştürme dosyalarını ve önbelleği tamamen boşaltır."""
+        self._rects_generation += 1
         self._prefetch_generation += 1
         self._prefetch_queue = []
         self._cache.clear()
@@ -385,10 +442,10 @@ class PdfEngine(QObject):
         cached = self._page_size_cache.get(idx)
         if cached is not None:
             return cached
-        page = FitzCompat.load_page(self._doc, idx)
-        rect = FitzCompat.get_page_rect(page)
-        size = QSizeF(max(1.0, rect.width()), max(1.0, rect.height()))
+        size = FitzCompat.fast_page_size(self._doc, idx)
         self._page_size_cache[idx] = size
+        if idx < len(self._page_rects):
+            self._page_rects[idx] = size
         return size
 
     def set_active_page(self, page_index: int) -> int:
@@ -728,7 +785,7 @@ class PdfEngine(QObject):
         Eklenen sayfa sayısını döndürür."""
         if not self.is_open:
             raise RuntimeError("Açık belge yok.")
-        other = fitz.open(src_path)
+        other = _get_fitz().open(src_path)
         try:
             if FitzCompat.is_encrypted(other):
                 raise RuntimeError("Eklenecek dosya parola korumalıdır.")
@@ -753,7 +810,7 @@ class PdfEngine(QObject):
 
     @staticmethod
     def pdf_page_count(path: str) -> int:
-        doc = fitz.open(path)
+        doc = _get_fitz().open(path)
         try:
             if FitzCompat.is_encrypted(doc):
                 raise RuntimeError("Dosya parola korumalıdır.")
@@ -864,7 +921,7 @@ class PdfEngine(QObject):
         self._doc.close()
         self._doc = None
         os.replace(tmp, path)
-        self._doc = fitz.open(path)
+        self._doc = _get_fitz().open(path)
         self._structural_dirty = False
         self._page_count = int(self._doc.page_count)
         self._cache.clear()
@@ -888,7 +945,7 @@ class PdfEngine(QObject):
         if old_temp and os.path.isdir(old_temp):
             shutil.rmtree(old_temp, ignore_errors=True)
         os.replace(tmp, new_path)
-        self._doc = fitz.open(new_path)
+        self._doc = _get_fitz().open(new_path)
         self._file_path = os.path.abspath(new_path)
         self._structural_dirty = False
         self._page_count = int(self._doc.page_count)

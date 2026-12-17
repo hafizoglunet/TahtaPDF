@@ -7,6 +7,7 @@ from __future__ import annotations
 from bisect import bisect_right
 import math
 import os
+import threading
 import time
 from typing import Optional
 
@@ -247,6 +248,8 @@ class CanvasView(QWidget):
         self._settle.setInterval(75)
         self._settle.timeout.connect(self._refresh)
         self._last_dpr = 1.0
+        if hasattr(self.engine, "page_rects_refined"):
+            self.engine.page_rects_refined.connect(self._on_page_rects_refined)
 
     MAX_RENDER_DIM = MAX_RENDER_DIM
 
@@ -731,6 +734,13 @@ class CanvasView(QWidget):
         self.engine.invalidate_cache()
         self._rebuild_layout()
         self._refresh()
+
+    def _on_page_rects_refined(self) -> None:
+        if not self.engine.is_open:
+            return
+        self._rebuild_layout()
+        self._clamp()
+        self.update()
 
     def go_to(self, i: int, bottom: bool = False) -> None:
         if not self.engine.is_open:
@@ -1237,6 +1247,20 @@ class CanvasView(QWidget):
         self._settle.start()
         self.fitChanged.emit("custom")
 
+    def zoom_in(self, factor: float = 1.20) -> None:
+        """Görünüm merkezini sabit tutarak yakınlaştırır (tek sayfa ve 2 sayfa yan yana uyumlu)."""
+        if not self.engine.is_open or self.focus_rect is not None:
+            return
+        c = QPointF(max(1.0, float(self.width())) * 0.5, max(1.0, float(self.height())) * 0.5)
+        self._zoom_at(max(1.02, float(factor)), c)
+
+    def zoom_out(self, factor: float = 1.20) -> None:
+        """Görünüm merkezini sabit tutarak uzaklaştırır (tek sayfa ve 2 sayfa yan yana uyumlu)."""
+        if not self.engine.is_open or self.focus_rect is not None:
+            return
+        c = QPointF(max(1.0, float(self.width())) * 0.5, max(1.0, float(self.height())) * 0.5)
+        self._zoom_at(1.0 / max(1.02, float(factor)), c)
+
     # ------------------------------------------------------------ kinetik (ataletli) kaydırma
     def _record_velocity(self, py: float) -> None:
         now = time.perf_counter()
@@ -1594,6 +1618,7 @@ class WelcomePanel(QWidget):
     openFile = pyqtSignal(str)
     openDialog = pyqtSignal()
     browseRequested = pyqtSignal(str)
+    _usbScanDone = pyqtSignal(int, object)
 
     CSS = (
         "QWidget#Welcome{background:#334155;}"
@@ -1621,6 +1646,8 @@ class WelcomePanel(QWidget):
         self.usb_rows: list[QPushButton] = []
         self.recent_rows: list[QPushButton] = []
         self._usb_paths: list[str] = []
+        self._usb_scan_gen = 0
+        self._usbScanDone.connect(self._apply_usb_results)
 
         v = QVBoxLayout(self)
         v.setContentsMargins(40, 28, 40, 28)
@@ -1701,13 +1728,13 @@ class WelcomePanel(QWidget):
         b.clicked.connect(lambda _c=False, p=path: self.openFile.emit(p))
         return b
 
-    def refresh(self) -> None:
-        """USB belleği tara ve son dersleri yeniden listele (yalnızca burada)."""
+    def _apply_usb_results(self, gen: int, found_obj: object) -> None:
+        if gen != self._usb_scan_gen:
+            return
         from core.format_loader import format_badge_for_path
+        found = list(found_obj or [])
         self._clear_layout(self.usb_list)
-        self._clear_layout(self.recent_list)
-        self.usb_rows, self.recent_rows = [], []
-        found = list(self.usb_finder())
+        self.usb_rows = []
         self._usb_paths = sorted({os.path.dirname(p) for p, _ in found})[:1]
         if not found:
             h = QLabel("USB bellek ya da desteklenen ders dosyası bulunamadı.\nBelleği takıp [Yenile]'ye dokunun.", self)
@@ -1722,6 +1749,14 @@ class WelcomePanel(QWidget):
             self.usb_rows.append(b)
             self.usb_list.addWidget(b)
         self.usb_list.addStretch(1)
+
+    def refresh(self) -> None:
+        """USB belleği tara ve son dersleri yeniden listele (varsayılan USB taraması GUI'yi kilitlemez)."""
+        from core.format_loader import format_badge_for_path
+        self._usb_scan_gen += 1
+        gen = self._usb_scan_gen
+        self._clear_layout(self.recent_list)
+        self.recent_rows = []
         items = self.recent.list()
         if not items:
             h = QLabel("Henüz ders açılmadı.", self)
@@ -1736,6 +1771,29 @@ class WelcomePanel(QWidget):
             self.recent_rows.append(b)
             self.recent_list.addWidget(b)
         self.recent_list.addStretch(1)
+
+        finder = self.usb_finder
+        if finder is find_usb_pdfs:
+            self._clear_layout(self.usb_list)
+            self.usb_rows = []
+            wait_lbl = QLabel("USB bellek kontrol ediliyor...", self)
+            wait_lbl.setObjectName("WelcomeHint")
+            self.usb_list.addWidget(wait_lbl)
+            self.usb_list.addStretch(1)
+
+            def _scan_worker() -> None:
+                try:
+                    res = list(finder())
+                except Exception:
+                    res = []
+                try:
+                    self._usbScanDone.emit(gen, res)
+                except RuntimeError:
+                    pass
+
+            threading.Thread(target=_scan_worker, daemon=True).start()
+        else:
+            self._apply_usb_results(gen, list(finder()))
 
     def _clear_recent(self) -> None:
         self.recent.clear()

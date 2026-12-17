@@ -9,8 +9,11 @@ import os
 import sys
 import tempfile
 import threading
+import time
 import traceback
 from typing import Callable, Optional
+
+_STARTUP_T0 = time.perf_counter()
 
 # Pardus (Wayland/X11): yalnızca Linux'ta xcb zorla. Windows'ta dokunulmaz.
 if sys.platform.startswith("linux"):
@@ -191,6 +194,7 @@ def main() -> int:
     app.setOrganizationDomain("hafizoglu.net")
     QGuiApplication.setDesktopFileName("tahtapdf")
 
+    from core import APP_VERSION
     from ui.icons import app_icon
     from ui.theme import APP_STYLESHEET
     from ui.main_window import MainWindow
@@ -200,9 +204,18 @@ def main() -> int:
     app.setStyleSheet(APP_STYLESHEET)
     win = MainWindow()
     win_ref["win"] = win
-    win.setWindowIcon(icon)
     win.show()
     win.showMaximized()
+
+    def _report_startup_ms() -> None:
+        elapsed_ms = (time.perf_counter() - _STARTUP_T0) * 1000.0
+        try:
+            if sys.stdout is not None:
+                print(f"[TahtaPDF v{APP_VERSION}] Açılış süresi: {elapsed_ms:.1f} ms", flush=True)
+        except OSError:
+            pass
+
+    QTimer.singleShot(0, _report_startup_ms)
     bring_to_front(win)
     QTimer.singleShot(300, lambda: bring_to_front(win))
 

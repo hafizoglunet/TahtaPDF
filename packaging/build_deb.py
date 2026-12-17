@@ -30,11 +30,11 @@ import zipfile
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from core import APP_AUTHOR, APP_REPO_URL, APP_VERSION, APP_WEBSITE  # noqa: E402
+from core import APP_AUTHOR, APP_EMAIL, APP_REPO_URL, APP_VERSION, APP_WEBSITE  # noqa: E402
 
 PKG = "tahtapdf"
 INSTALL = "/opt/tahtapdf"
-DEFAULT_VERSION = "1.3.1"
+DEFAULT_VERSION = "1.3.2"
 VERSION = (APP_VERSION or DEFAULT_VERSION).split("-")[0]
 TEXT_SUFFIXES = (".py", ".md", ".txt", ".desktop", ".svg", ".sh", ".cfg", ".json")
 
@@ -182,7 +182,7 @@ Priority: optional
 Architecture: amd64
 Depends: python3 (>= 3.10)
 Installed-Size: {size_kb}
-Maintainer: {APP_AUTHOR} <{APP_WEBSITE}>
+Maintainer: {APP_AUTHOR} <{APP_EMAIL}>
 Homepage: https://{APP_WEBSITE}
 Description: TahtaPDF - MEB etkilesimli tahtalar icin dokunmatik PDF araci
  Pardus ETAP 23 uyumlu, hafif (saf 2D raster), 4 sayfalik kayan pencere bellegi,
@@ -197,7 +197,7 @@ def debian_copyright() -> str:
     lines = [
         "Format: https://www.debian.org/doc/packaging-manuals/copyright-format/1.0/",
         f"Upstream-Name: {PKG}",
-        f"Upstream-Contact: {APP_AUTHOR} <https://{APP_WEBSITE}>",
+        f"Upstream-Contact: {APP_AUTHOR} <{APP_EMAIL}>",
         f"Source: {APP_REPO_URL}",
         "",
         "Files: *",
@@ -464,12 +464,15 @@ def build() -> str:
     if os.path.isfile(old_txt):
         os.remove(old_txt)
     dl_url = f"https://{APP_WEBSITE}/tahtapdf-pardus-etap-akilli-tahta-pdf-uygulamasi/"
+    deb_url = f"{APP_REPO_URL}/releases/download/v{VERSION}/{PKG}_{VERSION}_amd64.deb"
     ver_json = {
         "app": "TahtaPDF",
         "latest_version": VERSION,
         "version": VERSION,
         "stable_version": "1.2.0",
+        "contact_email": APP_EMAIL,
         "download_url": dl_url,
+        "direct_deb_url": deb_url,
         "url": dl_url,
         "source_url": APP_REPO_URL,
         "packages": {
@@ -479,10 +482,12 @@ def build() -> str:
             },
             f"v{VERSION}": {
                 "size_mb": round(len(deb) / 1e6, 1),
-                "title": f"TahtaPDF v{VERSION} Tam Stüdyo (Türkçe OCR + Çoklu Biçim)",
+                "title": f"TahtaPDF v{VERSION} Tam Stüdyo (2 Sayfa + Türkçe OCR + Çoklu Biçim)",
+                "deb_url": deb_url,
             },
         },
         "changelog": [
+            "v1.3.2: Üst şeride kompakt altlı üstlü +/- yakınlaştırma bloğu, hızlı açılış optimizasyonu ve sunum modunda taşınabilir mini kapsül eklendi",
             "v1.3.1: 2 Sayfa Yan Yana (Çift Sayfa / Kitap Görünümü) ve İlk Sayfa Tek Kapak (1 | 2-3) eşleme desteği eklendi",
             "İnternetsiz Pardus ETAP 23 (GNOME) tahtalar için dış bağımlılık istemeyen %100 çevrimdışı .deb kurulum yapısı",
             "4K ve Full HD %125-%150 ekran ölçeklerinde çakışmayan 3 kademeli duyarlı üst şerit",

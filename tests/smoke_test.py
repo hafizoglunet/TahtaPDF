@@ -597,7 +597,7 @@ from ui.canvas_view import CanvasView
 from ui.main_window import MainWindow
 from PyQt5.QtCore import QPoint as _QPoint
 
-assert APP_VERSION == "1.3.1" and "v1.3.1" in w.windowTitle(), (APP_VERSION, w.windowTitle())
+assert APP_VERSION == "1.3.2" and "v1.3.2" in w.windowTitle(), (APP_VERSION, w.windowTitle())
 _qs = QSettings("Hafizoglu", "TahtaPDF")
 for _k in ("eraser/size", "view/warm_paper", "recent/items"):
     _qs.remove(_k)
@@ -931,7 +931,7 @@ w2.engine.close(); w2.close()
 _dlgs.UPDATE_FETCH = lambda: {"version": "1.4.0", "url": "https://www.hafizoglu.net"}
 dlg = AboutDialog(w); dlg.update_btn.click(); QTest.qWait(400)
 assert "Yeni sürüm var: v1.4.0" in dlg.update_lbl.text() and dlg.update_btn.isEnabled()
-_dlgs.UPDATE_FETCH = lambda: {"version": "1.3.1"}
+_dlgs.UPDATE_FETCH = lambda: {"version": "1.3.2"}
 dlg.update_btn.click(); QTest.qWait(400); assert "güncel" in dlg.update_lbl.text()
 
 
@@ -944,7 +944,7 @@ dlg.update_btn.click(); QTest.qWait(400)
 assert "kontrol edilemedi" in dlg.update_lbl.text() and dlg.update_btn.isEnabled()
 _dlgs.UPDATE_FETCH = None
 dlg.close()
-assert "v1.3.1" in " ".join(l.text() for l in AboutDialog(w).findChildren(QLabel))
+assert "v1.3.2" in " ".join(l.text() for l in AboutDialog(w).findChildren(QLabel))
 for _k in ("eraser/size", "view/warm_paper", "recent/items"):
     _qs.remove(_k)
 print("V1.1.0 TESTLERI OK")
@@ -2362,6 +2362,133 @@ for _rw2, _rh2 in ((1920, 1080), (1536, 864), (1280, 720), (960, 540)):
 w.resize(1920, 1080)
 w.set_two_page(False, persist=True)
 w.set_cover_page(False, persist=True)
+
+# ---------------------------------------------------------------- 21) v1.3.2: E-posta, Altlı Üstlü +/- Yakınlaştırma ve Küçültülmüş Kapsül Butonsuz Sürükleme
+from PyQt5.QtGui import QMouseEvent
+from core import APP_EMAIL, APP_MAINTAINER
+
+assert APP_EMAIL == "hafizoglumhmt@gmail.com" and APP_EMAIL in APP_MAINTAINER
+_ab132 = AboutDialog(w)
+assert not _ab132.findChildren(QLineEdit)
+assert APP_EMAIL in _ab132.email_lbl.text() and _ab132.email_lbl.focusPolicy() == Qt.NoFocus
+_ab132.copy_email_btn.click()
+app.processEvents()
+assert QApplication.clipboard().text() == APP_EMAIL
+_ab132.close()
+
+# Üst şeritte Sığdır ▾ ile 2 Sayfa arasında altlı üstlü +/- bloğu ve hem 1 sayfa hem 2 sayfada işlevi
+w.ink.clear(); w.engine._structural_dirty = False
+w.open_file(_pdf_2p)
+app.processEvents()
+_fit_r = w.top._fit.geometry()
+_zs_r = w.top.zoom_stack.geometry()
+_tp_r = w.top.two_page_btn.geometry()
+assert _fit_r.right() < _zs_r.left() and _zs_r.right() < _tp_r.left(), (_fit_r, _zs_r, _tp_r)
+assert _zs_r.height() == _fit_r.height(), (_zs_r.height(), _fit_r.height())
+_zin_r = w.top.zoom_in_btn.geometry()
+_zout_r = w.top.zoom_out_btn.geometry()
+assert _zin_r.bottom() < _zout_r.top(), (_zin_r, _zout_r)
+for _z_tw in (False, True):
+    w.set_two_page(_z_tw, persist=False)
+    app.processEvents()
+    _s0 = c.scale
+    w.top.zoom_in_btn.click()
+    app.processEvents()
+    _s1 = c.scale
+    assert c.fit_mode == "custom" and _s1 > _s0 * 1.15, (_z_tw, _s0, _s1)
+    w.top.zoom_out_btn.click()
+    app.processEvents()
+    _s2 = c.scale
+    assert _s2 < _s1 and abs(_s2 - _s0) < 0.05, (_z_tw, _s0, _s1, _s2)
+    assert len(w.engine.cached_page_indices) <= 4
+w.set_two_page(False, persist=False)
+c.set_fit_mode("width")
+
+# Sunum modunda küçültülmüş kapsül: EK TAŞIMA BUTONU YOK, >= 8 px sürükler, < 8 px genişletir
+w.enter_presentation()
+QTest.qWait(450)
+w.pill.set_minimized(True)
+app.processEvents()
+_mini_btns = w.pill.mini.findChildren(QAbstractButton)
+assert len(_mini_btns) == 2 and set(_mini_btns) == {w.pill.tools_btn, w.pill.mini_finish}, _mini_btns
+assert w.pill.tools_btn.cursor().shape() == Qt.OpenHandCursor
+assert "sürükleyin" in w.pill.tools_btn.toolTip().lower()
+assert not w.pill.tools_btn.grab().isNull()
+
+def _sim_btn_gesture(btn, target_pill_pos):
+    p0_local = QPointF(btn.rect().center())
+    g0 = QPointF(btn.mapToGlobal(btn.rect().center()))
+    delta = target_pill_pos - w.pill.pos()
+    ev_p = QMouseEvent(QMouseEvent.MouseButtonPress, p0_local, g0, Qt.LeftButton, Qt.LeftButton, Qt.NoModifier)
+    QApplication.sendEvent(btn, ev_p)
+    steps = 6
+    seen_closed = False
+    for st_i in range(1, steps + 1):
+        d_step = QPointF(delta.x() * st_i / steps, delta.y() * st_i / steps)
+        g_cur = g0 + d_step
+        l_cur = QPointF(btn.mapFromGlobal(g_cur.toPoint()))
+        ev_m = QMouseEvent(QMouseEvent.MouseMove, l_cur, g_cur, Qt.NoButton, Qt.LeftButton, Qt.NoModifier)
+        QApplication.sendEvent(btn, ev_m)
+        if btn.cursor().shape() == Qt.ClosedHandCursor:
+            seen_closed = True
+    g_end = g0 + QPointF(delta.x(), delta.y())
+    l_end = QPointF(btn.mapFromGlobal(g_end.toPoint()))
+    ev_r = QMouseEvent(QMouseEvent.MouseButtonRelease, l_end, g_end, Qt.LeftButton, Qt.NoButton, Qt.NoModifier)
+    QApplication.sendEvent(btn, ev_r)
+    app.processEvents()
+    return seen_closed
+
+# 1) >= 8 px sürükleme -> ekranın ortasına taşır, genişletmeyi TETİKLEMEZ
+_target_mid = QPoint(max(40, w.stage.width() // 2 - 98), 120)
+_saw_closed = _sim_btn_gesture(w.pill.tools_btn, _target_mid)
+assert _saw_closed, "Sürükleme sırasında ClosedHandCursor aktif olmadı"
+assert w.pill.minimized and not w.pill.body.isVisible(), "Sürükleme sonrası kapsül yanlışlıkla genişledi"
+assert w.pill.pos() == _target_mid, (w.pill.pos(), _target_mid)
+assert w.pill.tools_btn.cursor().shape() == Qt.OpenHandCursor
+w.pill.reposition()
+assert w.pill.pos() == _target_mid, "reposition() serbest taşınan konumu sıfırlamamalı"
+
+# 2) Ekran dışına taşma koruması (EDGE_MARGIN = 20)
+_sim_btn_gesture(w.pill.tools_btn, QPoint(-400, -300))
+assert w.pill.minimized and w.pill.pos() == QPoint(20, 20), w.pill.pos()
+_sim_btn_gesture(w.pill.tools_btn, QPoint(9999, 9999))
+assert w.pill.minimized and w.stage.rect().adjusted(20, 20, -20, -20).contains(w.pill.geometry())
+
+# 3) Kısa dokunuş (< 8 px, örn. 3 px titreme) -> araç çubuğunu GENİŞLETİR
+_p0_l = QPointF(w.pill.tools_btn.rect().center())
+_g0_t = QPointF(w.pill.tools_btn.mapToGlobal(w.pill.tools_btn.rect().center()))
+QApplication.sendEvent(
+    w.pill.tools_btn,
+    QMouseEvent(QMouseEvent.MouseButtonPress, _p0_l, _g0_t, Qt.LeftButton, Qt.LeftButton, Qt.NoModifier),
+)
+QApplication.sendEvent(
+    w.pill.tools_btn,
+    QMouseEvent(
+        QMouseEvent.MouseMove,
+        _p0_l + QPointF(3, 2),
+        _g0_t + QPointF(3, 2),
+        Qt.NoButton,
+        Qt.LeftButton,
+        Qt.NoModifier,
+    ),
+)
+QApplication.sendEvent(
+    w.pill.tools_btn,
+    QMouseEvent(
+        QMouseEvent.MouseButtonRelease,
+        _p0_l + QPointF(3, 2),
+        _g0_t + QPointF(3, 2),
+        Qt.LeftButton,
+        Qt.NoButton,
+        Qt.NoModifier,
+    ),
+)
+app.processEvents()
+assert not w.pill.minimized and w.pill.body.isVisible(), "Kısa dokunuş (< 8 px) kapsülü genişletmedi"
+w.exit_presentation()
+app.processEvents()
+print("V1.3.2 +/- YAKINLASTIRMA, MINI KAPSUL BUTONSUZ SURUKLEME VE E-POSTA TESTLERI OK")
+
 w.ink.clear(); w.engine._structural_dirty = False
 for _end_k in ("focus/action_mode", "view/two_page", "view/cover_page"):
     _qs.remove(_end_k)

@@ -2,11 +2,11 @@
 
 **MEB etkileşimli tahtaları ve Pardus ETAP 23 için dokunmatik, çevrimdışı çalışan PDF ders ve sunum uygulaması.**
 
-![TahtaPDF v1.3.1 — Pardus & ETAP 23 Çevrimdışı PDF ve Ders Stüdyosu](docs/images/01_tahtapdf_kapak_banner.png)
+![TahtaPDF v1.3.2 — Pardus & ETAP 23 Çevrimdışı PDF ve Ders Stüdyosu](docs/images/01_tahtapdf_kapak_banner.png)
 
-- **Sürüm:** 1.3.1
+- **Sürüm:** 1.3.2
 - **Lisans:** [GNU AGPL-3.0-or-later](LICENSE) — özgür / açık kaynak yazılım
-- **Geliştirici:** Mahmut HAFIZOĞLU — <https://www.hafizoglu.net>
+- **Geliştirici:** Mahmut HAFIZOĞLU — <https://www.hafizoglu.net> · `hafizoglumhmt@gmail.com`
 - **Kaynak kodu (GitHub):** <https://github.com/hafizoglunet/TahtaPDF>
 - **Proje sayfası ve indirme:** <https://www.hafizoglu.net/tahtapdf-pardus-etap-akilli-tahta-pdf-uygulamasi/>
 
@@ -49,7 +49,7 @@ Etkileşimli tahtalarda PDF ders kitabı, soru bankası ve sunumlarla ders işle
 | **Soru Odaklama, Kronometre ve Karekod (QR) Algılama** | **Çevrimdışı Türkçe OCR ve Sınıf Perdesi** |
 | ![Soru Odaklama ve Kronometre](docs/images/04_tahtapdf_soru_odaklama_kronometre.png) | ![Çevrimdışı Türkçe OCR ve Sınıf Perdesi](docs/images/05_tahtapdf_turkce_ocr_ve_perde.png) |
 
-![TahtaPDF v1.3.1 Özellik Özeti İnfografiği](docs/images/06_tahtapdf_ozellikler_infografik.png)
+![TahtaPDF v1.3.2 Özellik Özeti İnfografiği](docs/images/06_tahtapdf_ozellikler_infografik.png)
 
 ## Sistem Gereksinimleri
 
@@ -62,14 +62,14 @@ Etkileşimli tahtalarda PDF ders kitabı, soru bankası ve sunumlarla ders işle
 
 ## Kurulum (Pardus ETAP 23)
 
-1. `tahtapdf_1.3.1_amd64.deb` dosyasını [proje sayfasından](https://www.hafizoglu.net/tahtapdf-pardus-etap-akilli-tahta-pdf-uygulamasi/) veya GitHub **Releases** bölümünden indirin.
+1. `tahtapdf_1.3.2_amd64.deb` dosyasını [proje sayfasından](https://www.hafizoglu.net/tahtapdf-pardus-etap-akilli-tahta-pdf-uygulamasi/) veya GitHub **Releases** bölümünden indirin.
 2. İsteğe bağlı bütünlük kontrolü (yayın sayfasındaki `SHA256SUMS.txt` ile karşılaştırın):
    ```bash
-   sha256sum tahtapdf_1.3.1_amd64.deb
+   sha256sum tahtapdf_1.3.2_amd64.deb
    ```
 3. Dosyaya çift tıklayıp **Pardus Paket Kurucu** ile kurun veya uçbirimden:
    ```bash
-   sudo dpkg -i tahtapdf_1.3.1_amd64.deb
+   sudo dpkg -i tahtapdf_1.3.2_amd64.deb
    ```
 4. Masaüstündeki **TahtaPDF** kısayolundan veya uygulama menüsünden açın. Komut satırından: `tahtapdf dosya.pdf`
 
@@ -93,7 +93,7 @@ python packaging/build_deb.py --fetch-vendor      # PyMuPDF (Linux x86_64 / cp31
 python packaging/fetch_pyqt5_linux.py             # PyQt5 + Qt5 + Debian 12 XCB kütüphaneleri -> vendor_pyqt5_linux/
 python packaging/fetch_ocr_vendor.py              # Debian 12 Tesseract + tessdata_fast -> vendor_ocr_linux/, tessdata/
 python packaging/collect_licenses.py              # Üçüncü taraf lisans dosyaları ve envanter -> licenses/
-python packaging/build_deb.py                     # dist/tahtapdf_1.3.1_amd64.deb
+python packaging/build_deb.py                     # dist/tahtapdf_1.3.2_amd64.deb
 python tests/verify_deb.py                        # paket yapısı, lisans dosyaları ve bağımlılık doğrulaması
 python packaging/make_release.py                  # dist/yayin/: .deb + kaynak arşivi + SHA256SUMS + tahtapdf.json
 ```
@@ -142,4 +142,4 @@ TahtaPDF özgür yazılımdır. **GNU Affero Genel Kamu Lisansı sürüm 3 veya 
 
 ## Katkı ve İletişim
 
-Hata bildirimleri ve öneriler için GitHub **Issues** bölümünü veya <https://www.hafizoglu.net> iletişim sayfasını kullanabilirsiniz. Katkılar aynı `AGPL-3.0-or-later` lisansı altında kabul edilir. Değişiklik geçmişi: [`CHANGELOG.md`](CHANGELOG.md)
+Hata bildirimleri ve öneriler için GitHub **Issues** bölümünü, `hafizoglumhmt@gmail.com` e-posta adresini veya <https://www.hafizoglu.net> iletişim sayfasını kullanabilirsiniz. Katkılar aynı `AGPL-3.0-or-later` lisansı altında kabul edilir. Değişiklik geçmişi: [`CHANGELOG.md`](CHANGELOG.md)

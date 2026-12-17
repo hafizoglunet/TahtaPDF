@@ -13,20 +13,11 @@ from PyQt5.QtWidgets import (QFileDialog, QLabel, QMainWindow, QMessageBox, QPus
                              QVBoxLayout, QWidget)
 
 from core import APP_NAME, APP_VERSION
-from core.format_loader import ALL_SUPPORTED_EXTS, build_open_file_filter, is_image_path, is_supported_path
 from core.ink_store import InkStore, TextPatch
 from core.pdf_engine import PdfEngine
 from core.recent_and_usb import RecentStore
 from ui.canvas_view import CanvasView, WelcomePanel
-from ui.curtain_overlay import CurtainOverlay
-from ui.focus_bar import FocusBar
-from ui.ocr_dialogs import SelectionActionBar, TextCaptureDialog, TextPatchDialog
-from ui.quick_popups import ERASER_SIZES, EraserPopup, FocusModePopup, ViewPopup
-from ui.dialogs import (AboutDialog, BlankPageDialog, FirstRunSetupDialog, InsertPdfDialog,
-                        LinkOpenDialog, RangeSelectDialog, SaveChoiceDialog)
 from ui.icons import app_icon
-from ui.pen_popup import PenSettingsPopup, load_cfg, save_cfg
-from ui.numpad_popup import NumpadPopup
 from ui.page_drawer import (
     DRAWER_DEFAULT_W,
     DRAWER_MAX_W,
@@ -37,12 +28,46 @@ from ui.page_drawer import (
     DrawerSplitter,
     PageDrawer,
 )
-from ui.presentation_pill import PresentationPill
 from ui.theme import PEN_COLORS
 from ui.top_bar import TopBar
 
 
 LINK_DIALOG_HOOK = None
+SaveChoiceDialog = None  # test kancası; None ise ui.dialogs.SaveChoiceDialog gecikmeli yüklenir
+
+ERASER_SIZES = {"normal": 20.0, "wide": 44.0}
+_FIRST_RUN_SETTINGS_KEY = "first_run_setup_done"
+_PEN_VALID_TYPES = {
+    "pen": ("round", "calligraphy", "fountain", "brush", "dashed", "laser", "line", "arrow", "rect"),
+    "highlighter": ("highlighter_flat", "highlighter_round"),
+}
+_PEN_DEFAULTS = {
+    "pen": {"type": "round", "color": "#EF4444", "width": 3.0},
+    "highlighter": {"type": "highlighter_flat", "color": "#FACC15", "width": 24.0},
+}
+
+
+def _load_pen_cfg(mode: str) -> dict:
+    s = QSettings("Hafizoglu", "TahtaPDF")
+    d = _PEN_DEFAULTS[mode]
+    typ = str(s.value("%s/type" % mode, d["type"]))
+    col = str(s.value("%s/color" % mode, d["color"]))
+    try:
+        wd = float(s.value("%s/width" % mode, d["width"]))
+    except (TypeError, ValueError):
+        wd = d["width"]
+    if typ not in _PEN_VALID_TYPES[mode]:
+        typ = d["type"]
+    if not (col.startswith("#") and len(col) == 7):
+        col = d["color"]
+    return {"type": typ, "color": col, "width": wd}
+
+
+def _save_pen_cfg(mode: str, cfg: dict) -> None:
+    s = QSettings("Hafizoglu", "TahtaPDF")
+    for k in ("type", "color", "width"):
+        s.setValue("%s/%s" % (mode, k), cfg[k])
+    s.sync()
 
 
 class Stage(QWidget):
@@ -112,40 +137,23 @@ class MainWindow(QMainWindow):
         self.setCentralWidget(central)
 
         self.canvas = CanvasView(self.engine, self.ink, self.stage)
-        self.pill = PresentationPill(self.stage)
-        self.pen_popup = PenSettingsPopup(self.stage)
-        self.pen_popup.changed.connect(self._pen_cfg_changed)
-        self.canvas.pen_cfg = load_cfg("pen")
-        self.canvas.hl_cfg = load_cfg("highlighter")
-        self.numpad = NumpadPopup(self.stage)
+        self.canvas.pen_cfg = _load_pen_cfg("pen")
+        self.canvas.hl_cfg = _load_pen_cfg("highlighter")
         self.toast = Toast(self.stage)
-        self.focus_bar = FocusBar(self.stage)          # [Odaktan Çık] + soru kronometresi
-        self.focus_exit = self.focus_bar.exit_btn
-        self.focus_exit.clicked.connect(lambda: self.canvas.exit_focus())
-        self.focus_bar.linkClicked.connect(self._open_detected_focus_link)
+        # Görünmez ikincil katmanlar (sunum hapı, ayar kutuları, perde, odak çubuğu, numpad)
+        # ilk açılışta ana pencerenin anında gelmesi için yalnızca ihtiyaç anında oluşturulur.
+        self._pill = None
+        self._pen_popup = None
+        self._numpad = None
+        self._focus_bar = None
+        self._curtain = None
+        self._eraser_popup = None
+        self._view_popup = None
+        self._focus_popup = None
+        self._selection_bar = None
         self._detected_focus_target: Optional[dict] = None
         self.drawer.ink_painter = self._paint_thumb_ink
         self.recent = RecentStore()
-        self.curtain = CurtainOverlay(self.stage)
-        self.curtain.closed.connect(self._sync_curtain)
-        self.curtain.geometryUpdated.connect(self._on_curtain_geometry_updated)
-        self.eraser_popup = EraserPopup(self.stage)
-        self.eraser_popup.sizeChanged.connect(self._eraser_size_changed)
-        self.eraser_popup.clearPageRequested.connect(self.clear_page)
-        self.view_popup = ViewPopup(self.stage)
-        self.view_popup.viewModeRequested.connect(self._view_mode_requested)
-        self.view_popup.twoPageToggled.connect(self.set_two_page)
-        self.view_popup.coverModeToggled.connect(self.set_cover_page)
-        self.view_popup.fitRequested.connect(self._fit_requested)
-        self.view_popup.warmToggled.connect(self._warm_toggled)
-        self.focus_popup = FocusModePopup(self.stage)
-        self.focus_popup.modeSelected.connect(self._focus_mode_selected)
-        self.selection_bar = SelectionActionBar(self.stage)
-        self.selection_bar.zoomClicked.connect(self._act_selection_zoom)
-        self.selection_bar.captureClicked.connect(self._act_selection_capture)
-        self.selection_bar.patchClicked.connect(self._act_selection_patch)
-        self.selection_bar.linkClicked.connect(self._act_selection_link)
-        self.selection_bar.cancelClicked.connect(self._cancel_selection)
         self.welcome = WelcomePanel(self.stage, self.recent)
         self.welcome.openFile.connect(self.open_file)
         self.welcome.openDialog.connect(self.open_dialog)
@@ -174,7 +182,6 @@ class MainWindow(QMainWindow):
         self.extra_pen_color = saved_extra if (saved_extra.startswith("#") and len(saved_extra) == 7) else "#0F172A"
         if self.canvas.pen_cfg["color"].upper() not in ("#EF4444", "#38BDF8", "#FACC15"):
             self.extra_pen_color = self.canvas.pen_cfg["color"]
-        self.pill.hide()
         self.stage.resized.connect(self._layout_overlays)
 
         t = self.top
@@ -185,6 +192,8 @@ class MainWindow(QMainWindow):
         t.nextClicked.connect(self.canvas.next_page)
         t.pageNumClicked.connect(lambda: self.open_numpad(self.top.page_btn))
         t.fitClicked.connect(lambda: self.toggle_view_popup(self.top._fit))
+        t.zoomInClicked.connect(self.canvas.zoom_in)
+        t.zoomOutClicked.connect(self.canvas.zoom_out)
         t.twoPageClicked.connect(self.toggle_two_page)
         t.curtainClicked.connect(self.toggle_curtain)
         t.toolSelected.connect(lambda k: self.on_tool_tap(k, self.top._tools.get(k)))
@@ -193,20 +202,7 @@ class MainWindow(QMainWindow):
         t.focusClicked.connect(lambda: self.on_focus(self.top.focus_btn))
         t.blankClicked.connect(self.add_blank_page)
         t.presentClicked.connect(self.toggle_presentation)
-        t.aboutClicked.connect(lambda: AboutDialog(self).exec_())
-
-        p = self.pill
-        p.prevClicked.connect(self.canvas.prev_page)
-        p.nextClicked.connect(self.canvas.next_page)
-        p.pageNumClicked.connect(lambda: self.open_numpad(self.pill.page_btn))
-        p.toolSelected.connect(lambda k: self.on_tool_tap(k, self.pill._tools.get(k)))
-        p.colorSelected.connect(self.set_color)
-        p.undoClicked.connect(self.undo)
-        p.focusClicked.connect(lambda: self.on_focus(self.pill.focus_btn))
-        p.blankClicked.connect(self.add_blank_page)
-        p.finishClicked.connect(self.exit_presentation)
-        p.curtainClicked.connect(self.toggle_curtain)
-        p.opacityChanged.connect(lambda v: self.toast.show_text("Şeffaflık: %%%d" % round(v * 100), 1500))
+        t.aboutClicked.connect(self._open_about_dialog)
 
         c = self.canvas
         c.pageChanged.connect(self._on_page_changed)
@@ -221,9 +217,6 @@ class MainWindow(QMainWindow):
         c.patchTapped.connect(self._on_patch_tapped)
         c.tapAtPagePoint.connect(self._on_canvas_tap)
 
-        self.numpad.page_selected.connect(self.canvas.go_to)
-        self.numpad.view_mode_selected.connect(self._view_mode_requested)
-        self.numpad.two_page_toggled.connect(self.set_two_page)
         d = self.drawer
         d.pageSelected.connect(self.canvas.go_to)
         d.closeRequested.connect(self.drawer.hide)
@@ -248,6 +241,8 @@ class MainWindow(QMainWindow):
         sc(["Ctrl+O"], self.open_dialog)
         sc(["Ctrl+S"], self.save)
         sc(["Ctrl+Z"], self.undo)
+        sc(["Ctrl++", "Ctrl+="], self.canvas.zoom_in)
+        sc(["Ctrl+-"], self.canvas.zoom_out)
 
         self._layout_overlays()
         self._sync()
@@ -255,22 +250,153 @@ class MainWindow(QMainWindow):
         self._update_welcome()
         self._ready = True
 
+    # ------------------------------------------------------------ gecikmeli (lazy) üst katmanlar
+    def _open_about_dialog(self) -> None:
+        from ui.dialogs import AboutDialog
+        AboutDialog(self).exec_()
+
+    @property
+    def pill(self):
+        if self._pill is None:
+            from ui.presentation_pill import PresentationPill
+            p = PresentationPill(self.stage)
+            p.hide()
+            p.prevClicked.connect(self.canvas.prev_page)
+            p.nextClicked.connect(self.canvas.next_page)
+            p.pageNumClicked.connect(lambda: self.open_numpad(p.page_btn))
+            p.toolSelected.connect(lambda k: self.on_tool_tap(k, p._tools.get(k)))
+            p.colorSelected.connect(self.set_color)
+            p.undoClicked.connect(self.undo)
+            p.focusClicked.connect(lambda: self.on_focus(p.focus_btn))
+            p.blankClicked.connect(self.add_blank_page)
+            p.finishClicked.connect(self.exit_presentation)
+            p.curtainClicked.connect(self.toggle_curtain)
+            p.opacityChanged.connect(lambda v: self.toast.show_text("Şeffaflık: %%%d" % round(v * 100), 1500))
+            p.set_hl_color(self.canvas.hl_cfg["color"])
+            p.set_extra_color(self.extra_pen_color)
+            if self._curtain is not None:
+                p.set_curtain(self._curtain.isVisible())
+            total = self._total()
+            page = self.canvas.page
+            sp = (
+                self.canvas.spread_pages_for(page)
+                if (self.canvas.two_page and not self.canvas.focus_active and total > 0)
+                else None
+            )
+            p.sync(self.tool, self._color_key(), self._focus_armed(), page, total, spread=sp)
+            self._pill = p
+        return self._pill
+
+    @property
+    def pen_popup(self):
+        if self._pen_popup is None:
+            from ui.pen_popup import PenSettingsPopup
+            pp = PenSettingsPopup(self.stage)
+            pp.changed.connect(self._pen_cfg_changed)
+            self._pen_popup = pp
+        return self._pen_popup
+
+    @property
+    def numpad(self):
+        if self._numpad is None:
+            from ui.numpad_popup import NumpadPopup
+            np = NumpadPopup(self.stage)
+            np.page_selected.connect(self.canvas.go_to)
+            np.view_mode_selected.connect(self._view_mode_requested)
+            np.two_page_toggled.connect(self.set_two_page)
+            self._numpad = np
+        return self._numpad
+
+    @property
+    def focus_bar(self):
+        if self._focus_bar is None:
+            from ui.focus_bar import FocusBar
+            fb = FocusBar(self.stage)
+            fb.exit_btn.clicked.connect(lambda: self.canvas.exit_focus())
+            fb.linkClicked.connect(self._open_detected_focus_link)
+            fb.adjustSize()
+            fb.move((self.stage.width() - fb.width()) // 2, 20)
+            self._focus_bar = fb
+        return self._focus_bar
+
+    @property
+    def focus_exit(self):
+        return self.focus_bar.exit_btn
+
+    @property
+    def curtain(self):
+        if self._curtain is None:
+            from ui.curtain_overlay import CurtainOverlay
+            ct = CurtainOverlay(self.stage)
+            ct.closed.connect(self._sync_curtain)
+            ct.geometryUpdated.connect(self._on_curtain_geometry_updated)
+            ct.relayout()
+            self._curtain = ct
+        return self._curtain
+
+    @property
+    def eraser_popup(self):
+        if self._eraser_popup is None:
+            from ui.quick_popups import EraserPopup
+            ep = EraserPopup(self.stage)
+            ep.sizeChanged.connect(self._eraser_size_changed)
+            ep.clearPageRequested.connect(self.clear_page)
+            self._eraser_popup = ep
+        return self._eraser_popup
+
+    @property
+    def view_popup(self):
+        if self._view_popup is None:
+            from ui.quick_popups import ViewPopup
+            vp = ViewPopup(self.stage)
+            vp.viewModeRequested.connect(self._view_mode_requested)
+            vp.twoPageToggled.connect(self.set_two_page)
+            vp.coverModeToggled.connect(self.set_cover_page)
+            vp.fitRequested.connect(self._fit_requested)
+            vp.warmToggled.connect(self._warm_toggled)
+            self._view_popup = vp
+        return self._view_popup
+
+    @property
+    def focus_popup(self):
+        if self._focus_popup is None:
+            from ui.quick_popups import FocusModePopup
+            fp = FocusModePopup(self.stage)
+            fp.modeSelected.connect(self._focus_mode_selected)
+            self._focus_popup = fp
+        return self._focus_popup
+
+    @property
+    def selection_bar(self):
+        if self._selection_bar is None:
+            from ui.ocr_dialogs import SelectionActionBar
+            sb = SelectionActionBar(self.stage)
+            sb.zoomClicked.connect(self._act_selection_zoom)
+            sb.captureClicked.connect(self._act_selection_capture)
+            sb.patchClicked.connect(self._act_selection_patch)
+            sb.linkClicked.connect(self._act_selection_link)
+            sb.cancelClicked.connect(self._cancel_selection)
+            self._selection_bar = sb
+        return self._selection_bar
+
     # ------------------------------------------------------------ yerleşim
     def _layout_overlays(self) -> None:
         s = self.stage
         self.canvas.setGeometry(0, 0, s.width(), s.height())
         self.canvas.lower()
-        if self.pill.isVisible():
-            self.pill.reposition()
-        if self.numpad.isVisible():
-            self.numpad.setGeometry(QRect(
-                max(20, (s.width() - self.numpad.width()) // 2), 20, self.numpad.width(), self.numpad.height()))
+        if self._pill is not None and self._pill.isVisible():
+            self._pill.reposition()
+        if self._numpad is not None and self._numpad.isVisible():
+            self._numpad.setGeometry(QRect(
+                max(20, (s.width() - self._numpad.width()) // 2), 20, self._numpad.width(), self._numpad.height()))
         self.toast.reposition()
-        self.curtain.relayout()
-        self.focus_bar.adjustSize()
-        self.focus_bar.move((s.width() - self.focus_bar.width()) // 2, 20)
-        if self.selection_bar.isVisible() and self.canvas.pending_selection is not None:
-            self.selection_bar.place_near(self.canvas.pending_selection_screen_rect(), s.rect())
+        if self._curtain is not None:
+            self._curtain.relayout()
+        if self._focus_bar is not None:
+            self._focus_bar.adjustSize()
+            self._focus_bar.move((s.width() - self._focus_bar.width()) // 2, 20)
+        if self._selection_bar is not None and self._selection_bar.isVisible() and self.canvas.pending_selection is not None:
+            self._selection_bar.place_near(self.canvas.pending_selection_screen_rect(), s.rect())
         if not self.engine.is_open:
             self.welcome.setGeometry(0, 0, s.width(), s.height())
         self._raise_overlays()
@@ -289,7 +415,8 @@ class MainWindow(QMainWindow):
             else None
         )
         self.top.sync(self.tool, self.color, self._focus_armed(), page, total, spread=sp, two_page=self.canvas.two_page)
-        self.pill.sync(self.tool, self.color, self._focus_armed(), page, total, spread=sp)
+        if self._pill is not None:
+            self._pill.sync(self.tool, self.color, self._focus_armed(), page, total, spread=sp)
 
     def _focus_armed(self) -> bool:
         return self.canvas.focus_active or self.tool == "focus"
@@ -313,7 +440,8 @@ class MainWindow(QMainWindow):
         return ""
 
     def _sync_cfg_ui(self) -> None:
-        for bar in (self.top, self.pill):
+        bars = [self.top] + ([self._pill] if self._pill is not None else [])
+        for bar in bars:
             bar.set_hl_color(self.canvas.hl_cfg["color"])
             bar.set_extra_color(self.extra_pen_color)
 
@@ -332,12 +460,14 @@ class MainWindow(QMainWindow):
         self.set_tool(tool)
 
     def _hide_popups(self) -> None:
-        for pp in (self.pen_popup, self.eraser_popup, self.view_popup, self.focus_popup):
-            pp.hide()
+        for pp in (self._pen_popup, self._eraser_popup, self._view_popup, self._focus_popup):
+            if pp is not None:
+                pp.hide()
         self._cancel_selection()
 
     def _cancel_selection(self) -> None:
-        self.selection_bar.hide()
+        if self._selection_bar is not None:
+            self._selection_bar.hide()
         self.canvas.clear_pending_selection()
 
     def _place_popup(self, pp, anchor) -> None:
@@ -346,8 +476,8 @@ class MainWindow(QMainWindow):
         pp.adjustSize()
         a_tl = st.mapFromGlobal(anchor.mapToGlobal(QPoint(0, 0)))
         w, h = pp.width(), pp.height()
-        if self.presenting and self.pill.isVisible() and self.pill.isAncestorOf(anchor):
-            x = self.pill.x() - w - 8 if self.pill.edge == "right" else self.pill.x() + self.pill.width() + 8
+        if self.presenting and self._pill is not None and self._pill.isVisible() and self._pill.isAncestorOf(anchor):
+            x = self._pill.x() - w - 8 if self._pill.edge == "right" else self._pill.x() + self._pill.width() + 8
             y = a_tl.y() + anchor.height() // 2 - h // 2
         else:
             x, y = a_tl.x(), 20
@@ -363,9 +493,9 @@ class MainWindow(QMainWindow):
         if pp.is_open_for(mode):
             pp.hide()
             return
-        self.eraser_popup.hide()
-        self.view_popup.hide()
-        self.focus_popup.hide()
+        for other in (self._eraser_popup, self._view_popup, self._focus_popup):
+            if other is not None:
+                other.hide()
         cfg = self.canvas.pen_cfg if mode == "pen" else self.canvas.hl_cfg
         pp.open_for(mode, cfg)
         self._place_popup(pp, anchor)
@@ -375,15 +505,15 @@ class MainWindow(QMainWindow):
         if pp.isVisible():
             pp.hide()
             return
-        self.pen_popup.hide()
-        self.view_popup.hide()
-        self.focus_popup.hide()
+        for other in (self._pen_popup, self._view_popup, self._focus_popup):
+            if other is not None:
+                other.hide()
         pp.open_for(self._eraser_key())
         self._place_popup(pp, anchor)
 
     def _reopen_view_popup_if_visible(self) -> None:
-        if self.view_popup.isVisible():
-            self.view_popup.open_for(
+        if self._view_popup is not None and self._view_popup.isVisible():
+            self._view_popup.open_for(
                 self.canvas.fit_mode,
                 self.canvas.warm_paper,
                 self.canvas.view_mode,
@@ -396,9 +526,9 @@ class MainWindow(QMainWindow):
         if pp.isVisible():
             pp.hide()
             return
-        self.pen_popup.hide()
-        self.eraser_popup.hide()
-        self.focus_popup.hide()
+        for other in (self._pen_popup, self._eraser_popup, self._focus_popup):
+            if other is not None:
+                other.hide()
         pp.open_for(
             self.canvas.fit_mode,
             self.canvas.warm_paper,
@@ -413,9 +543,9 @@ class MainWindow(QMainWindow):
         if pp.isVisible():
             pp.hide()
             return
-        self.pen_popup.hide()
-        self.eraser_popup.hide()
-        self.view_popup.hide()
+        for other in (self._pen_popup, self._eraser_popup, self._view_popup):
+            if other is not None:
+                other.hide()
         pp.open_for(self.focus_action_mode)
         self._place_popup(pp, anchor)
 
@@ -424,8 +554,8 @@ class MainWindow(QMainWindow):
             key = "ask"
         self.focus_action_mode = key
         QSettings("Hafizoglu", "TahtaPDF").setValue("focus/action_mode", key)
-        if self.focus_popup.isVisible():
-            self.focus_popup.set_mode(key, False)
+        if self._focus_popup is not None and self._focus_popup.isVisible():
+            self._focus_popup.set_mode(key, False)
 
     def _focus_mode_selected(self, key: str) -> None:
         self.set_focus_mode(key)
@@ -515,9 +645,10 @@ class MainWindow(QMainWindow):
         self._raise_overlays()        # perde tuvalin üstünde ama hap/çekmece/kutuların ALTINDA kalır
 
     def _sync_curtain(self) -> None:
-        on = self.curtain.isVisible()
+        on = self._curtain.isVisible() if self._curtain is not None else False
         self.top.set_curtain(on)
-        self.pill.set_curtain(on)
+        if self._pill is not None:
+            self._pill.set_curtain(on)
 
     def _update_welcome(self) -> None:
         """Karşılama paneli yalnızca PDF açık değilken görünür (USB taraması panel görününce yapılır)."""
@@ -536,19 +667,24 @@ class MainWindow(QMainWindow):
                 QSettings("Hafizoglu", "TahtaPDF").setValue("pen/extra_color", self.extra_pen_color)
         else:
             self.canvas.hl_cfg = dict(cfg)
-        save_cfg(mode, cfg)
+        _save_pen_cfg(mode, cfg)
         self._sync_cfg_ui()
         self._sync()
 
     def set_tool(self, tool: str) -> None:
         if tool == "focus" and self.canvas.focus_active:
             return
-        if self.pen_popup.isVisible() and {"pen": "pen", "hl": "highlighter"}.get(tool) != self.pen_popup.mode:
-            self.pen_popup.hide()
-        if tool != "eraser":
-            self.eraser_popup.hide()
+        if (
+            self._pen_popup is not None
+            and self._pen_popup.isVisible()
+            and {"pen": "pen", "hl": "highlighter"}.get(tool) != self._pen_popup.mode
+        ):
+            self._pen_popup.hide()
+        if tool != "eraser" and self._eraser_popup is not None:
+            self._eraser_popup.hide()
         if tool != "focus":
-            self.focus_popup.hide()
+            if self._focus_popup is not None:
+                self._focus_popup.hide()
             self._cancel_selection()
         self.tool = tool
         self.canvas.tool = tool
@@ -557,9 +693,9 @@ class MainWindow(QMainWindow):
 
     def set_color(self, key: str) -> None:
         self.canvas.pen_cfg["color"] = self.extra_pen_color if key == "black" else PEN_COLORS[key][0]
-        save_cfg("pen", self.canvas.pen_cfg)
-        if self.pen_popup.is_open_for("pen"):
-            self.pen_popup.open_for("pen", self.canvas.pen_cfg)
+        _save_pen_cfg("pen", self.canvas.pen_cfg)
+        if self._pen_popup is not None and self._pen_popup.is_open_for("pen"):
+            self._pen_popup.open_for("pen", self.canvas.pen_cfg)
         self.set_tool("pen")
 
     def on_focus(self, anchor: Optional[QWidget] = None) -> None:
@@ -646,6 +782,7 @@ class MainWindow(QMainWindow):
         return None
 
     def open_capture_for_region(self, page_idx: int, pdf_rect) -> None:
+        from ui.ocr_dialogs import TextCaptureDialog
         existing = self._find_overlapping_patch(page_idx, pdf_rect)
         if existing is not None and existing.text.strip():
             txt, source, ocr_ok = existing.text, "digital", True
@@ -738,6 +875,7 @@ class MainWindow(QMainWindow):
             align = "left"
             is_existing = False
 
+        from ui.ocr_dialogs import TextPatchDialog
         dlg = TextPatchDialog(
             rect=rect_tup,
             initial_text=init_txt,
@@ -835,6 +973,7 @@ class MainWindow(QMainWindow):
         val = str(target.get("url") or target.get("raw_text") or "").strip()
         if not val:
             return
+        from ui.dialogs import LinkOpenDialog
         dlg = LinkOpenDialog(val, source=kind or "qr", parent=self)
         dlg.exec_()
         if dlg.copied:
@@ -860,11 +999,12 @@ class MainWindow(QMainWindow):
             )
         else:
             self._detected_focus_target = None
-        self.focus_bar.set_has_link(self._detected_focus_target is not None)
-        self.focus_bar.setVisible(active)
-        self.focus_bar.adjustSize()
-        self.focus_bar.move((self.stage.width() - self.focus_bar.width()) // 2, 20)
-        self._raise_overlays()
+        if active or self._focus_bar is not None:
+            self.focus_bar.set_has_link(self._detected_focus_target is not None)
+            self.focus_bar.setVisible(active)
+            self.focus_bar.adjustSize()
+            self.focus_bar.move((self.stage.width() - self.focus_bar.width()) // 2, 20)
+            self._raise_overlays()
         self.set_tool("pen" if active else "pan")
 
     def _on_page_changed(self, i: int) -> None:
@@ -881,7 +1021,7 @@ class MainWindow(QMainWindow):
         self._update_title()
 
     def _nav(self, d: int) -> None:
-        if self.numpad.isVisible():
+        if self._numpad is not None and self._numpad.isVisible():
             return
         if d > 0:
             self.canvas.next_page()
@@ -889,16 +1029,13 @@ class MainWindow(QMainWindow):
             self.canvas.prev_page()
 
     def on_escape(self) -> None:
-        if (
-            self.pen_popup.isVisible()
-            or self.eraser_popup.isVisible()
-            or self.view_popup.isVisible()
-            or self.focus_popup.isVisible()
-            or self.selection_bar.isVisible()
+        if any(
+            pp is not None and pp.isVisible()
+            for pp in (self._pen_popup, self._eraser_popup, self._view_popup, self._focus_popup, self._selection_bar)
         ):
             self._hide_popups()
-        elif self.numpad.isVisible():
-            self.numpad.close()
+        elif self._numpad is not None and self._numpad.isVisible():
+            self._numpad.close()
         elif self.drawer.isVisible():
             self.drawer.hide()
         elif self.canvas.focus_active:
@@ -1047,9 +1184,21 @@ class MainWindow(QMainWindow):
             self._ensuring = False
 
     def _raise_overlays(self) -> None:
-        for w in (self.welcome, self.curtain, self.focus_bar, self.selection_bar, self.pill,
-                  self.pen_popup, self.eraser_popup, self.view_popup, self.focus_popup, self.numpad, self.toast):
-            w.raise_()
+        for w in (
+            self.welcome,
+            self._curtain,
+            self._focus_bar,
+            self._selection_bar,
+            self._pill,
+            self._pen_popup,
+            self._eraser_popup,
+            self._view_popup,
+            self._focus_popup,
+            self._numpad,
+            self.toast,
+        ):
+            if w is not None:
+                w.raise_()
 
     def resizeEvent(self, e) -> None:  # noqa: N802
         self._in_win_resize = True
@@ -1094,6 +1243,7 @@ class MainWindow(QMainWindow):
 
     # ------------------------------------------------------------ dosya
     def open_dialog(self, start_dir: str = "") -> None:
+        from core.format_loader import build_open_file_filter
         if not isinstance(start_dir, str):
             start_dir = ""
         paths, _ = QFileDialog.getOpenFileNames(
@@ -1170,7 +1320,10 @@ class MainWindow(QMainWindow):
             elif stem.endswith("_Cozumlu"):
                 mode = self.engine.save(self.ink.burn)  # zaten çözümlü kopya
             else:
-                dlg = SaveChoiceDialog(os.path.basename(stem) + "_Cozumlu.pdf", self)
+                dlg_cls = SaveChoiceDialog
+                if dlg_cls is None:
+                    from ui.dialogs import SaveChoiceDialog as dlg_cls
+                dlg = dlg_cls(os.path.basename(stem) + "_Cozumlu.pdf", self)
                 if dlg.exec_() != dlg.Accepted or not dlg.choice:
                     return False
                 if dlg.choice == "copy":
@@ -1200,6 +1353,7 @@ class MainWindow(QMainWindow):
     def add_blank_page(self) -> None:
         if not self.engine.is_open:
             return
+        from ui.dialogs import BlankPageDialog
         dlg = BlankPageDialog(self.canvas.page + 1, self._total(), self)
         if dlg.exec_() != dlg.Accepted:
             return
@@ -1220,6 +1374,7 @@ class MainWindow(QMainWindow):
         except Exception as ex:  # noqa: BLE001
             QMessageBox.warning(self, APP_NAME, "PDF okunamadı:\n%s" % ex)
             return
+        from ui.dialogs import InsertPdfDialog
         dlg = InsertPdfDialog(path, m, self.canvas.page + 1, self._total(), self)
         if dlg.exec_() != dlg.Accepted:
             return
@@ -1233,6 +1388,7 @@ class MainWindow(QMainWindow):
         self.toast.show_text("%d sayfa eklendi (Sayfa %d)" % (n, dlg.insert_at + 1))
 
     def select_range(self) -> None:
+        from ui.dialogs import RangeSelectDialog
         dlg = RangeSelectDialog(self._total(), self)
         if dlg.exec_() == dlg.Accepted:
             self.drawer.select_range(dlg.start, dlg.end)
@@ -1283,10 +1439,13 @@ class MainWindow(QMainWindow):
 
     # ------------------------------------------------------------ sürükle-bırak / kapanış
     def dragEnterEvent(self, e) -> None:  # noqa: N802
-        if e.mimeData().hasUrls() and any(is_supported_path(u.toLocalFile()) for u in e.mimeData().urls()):
-            e.acceptProposedAction()
+        if e.mimeData().hasUrls():
+            from core.format_loader import is_supported_path
+            if any(is_supported_path(u.toLocalFile()) for u in e.mimeData().urls()):
+                e.acceptProposedAction()
 
     def dropEvent(self, e) -> None:  # noqa: N802
+        from core.format_loader import is_image_path, is_supported_path
         files = [u.toLocalFile() for u in e.mimeData().urls() if is_supported_path(u.toLocalFile())]
         if not files:
             return
@@ -1300,9 +1459,10 @@ class MainWindow(QMainWindow):
         if not force and os.environ.get("QT_QPA_PLATFORM") == "offscreen":
             return False
         qs = QSettings("Hafizoglu", "TahtaPDF")
-        done = str(qs.value(FirstRunSetupDialog.SETTINGS_KEY, "false")).lower() in ("true", "1")
+        done = str(qs.value(_FIRST_RUN_SETTINGS_KEY, "false")).lower() in ("true", "1")
         if done and not force:
             return False
+        from ui.dialogs import FirstRunSetupDialog
         dlg = FirstRunSetupDialog(self, settings=qs)
         if dlg.exec_() == dlg.Accepted:
             self.toast.show_text("TahtaPDF masaüstü ve PDF tercihleri uygulandı", 2600)

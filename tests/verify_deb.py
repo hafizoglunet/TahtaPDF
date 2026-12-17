@@ -144,8 +144,10 @@ assert "PassThrough" in launcher_txt, launcher_txt
 assert "/opt/tahtapdf/vendor_qt" in launcher_txt and "xcb_libs" in launcher_txt, launcher_txt
 assert "QT_QPA_PLATFORM_PLUGIN_PATH" in launcher_txt, launcher_txt
 sys.path.insert(0, root)
-from core import APP_VERSION  # noqa: E402
+from core import APP_EMAIL, APP_VERSION  # noqa: E402
 assert f"Version: {APP_VERSION}" in control and debs[0].endswith(f"tahtapdf_{APP_VERSION}_amd64.deb"), (control[:120], debs[0])
+assert f"<{APP_EMAIL}>" in control, control
+assert f"<{APP_EMAIL}>" in copyright_txt, copyright_txt
 assert len(debs) == 1, debs                      # eski sürüm paketi dist/'te kalmamalı
 # depo düzeyi: ico ve lnk
 ico = open(os.path.join(root, "assets", "tahtapdf.ico"), "rb").read()

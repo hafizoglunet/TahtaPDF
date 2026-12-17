@@ -178,6 +178,7 @@ class PageDrawer(QFrame):
         self._compact_mode: Optional[str] = None
         self._pending_card: tuple[int, int, QSize] = (CARD_W, CARD_H, QSize(ITEM_SIZE))
         self._placeholder = QIcon()
+        self._needs_items_layout = True
 
         v = QVBoxLayout(self)
         self._root_lay = v
@@ -485,6 +486,7 @@ class PageDrawer(QFrame):
                     it.setIcon(self._placeholder)
                 it.setSizeHint(self.item_size)
         self.list.doItemsLayout()
+        self._needs_items_layout = False
         if self.isVisible() and self.engine.is_open:
             self._schedule_thumbnail_load()
 
@@ -565,16 +567,23 @@ class PageDrawer(QFrame):
             self._apply_responsive_drawer(self.width(), immediate=True)
         self._clear_thumb_cache()
         self.checked.clear()
+        self.list.setUpdatesEnabled(False)
         self.list.blockSignals(True)
-        self.list.clear()
-        for i in range(self.engine.page_count):
-            it = QListWidgetItem(self._placeholder, "Sayfa %d" % (i + 1))
-            it.setSizeHint(self.item_size)
-            self.list.addItem(it)
-        if self.engine.page_count:
-            self.list.setCurrentRow(max(0, min(current, self.engine.page_count - 1)))
-            self.list.scrollToItem(self.list.currentItem())
-        self.list.blockSignals(False)
+        try:
+            self.list.clear()
+            ph = self._placeholder
+            isz = self.item_size
+            for i in range(self.engine.page_count):
+                it = QListWidgetItem(ph, "Sayfa %d" % (i + 1))
+                it.setSizeHint(isz)
+                self.list.addItem(it)
+            if self.engine.page_count:
+                self.list.setCurrentRow(max(0, min(current, self.engine.page_count - 1)))
+                self.list.scrollToItem(self.list.currentItem())
+        finally:
+            self.list.blockSignals(False)
+            self.list.setUpdatesEnabled(True)
+        self._needs_items_layout = True
         self._update_header()
         self._schedule_thumbnail_load()
 
@@ -643,7 +652,9 @@ class PageDrawer(QFrame):
         n = self.list.count()
         if n == 0:
             return []
-        self.list.doItemsLayout()
+        if self._needs_items_layout:
+            self.list.doItemsLayout()
+            self._needs_items_layout = False
         vp = self.list.viewport()
         vw, vh = max(1, vp.width()), max(1, vp.height())
         vis_rect = QRect(0, 0, vw, vh)

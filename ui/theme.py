@@ -111,6 +111,51 @@ QToolButton[barRole="tool"]:checked {
     border: 2px solid #93C5FD;
 }
 
+/* Altlı Üstlü Kompakt +/- Yakınlaştırma Bloğu */
+QFrame#ZoomStack {
+    background-color: #1E293B;
+    border: 1px solid #334155;
+    border-radius: 8px;
+}
+
+QFrame#ZoomStack:disabled {
+    background-color: #151F32;
+    border-color: #1E293B;
+}
+
+QFrame#ZoomStackDivider {
+    background-color: #334155;
+    min-height: 1px;
+    max-height: 1px;
+    border: none;
+}
+
+QToolButton#ZoomInBtn {
+    background-color: transparent;
+    border: none;
+    border-top-left-radius: 7px;
+    border-top-right-radius: 7px;
+    padding: 0px;
+}
+
+QToolButton#ZoomOutBtn {
+    background-color: transparent;
+    border: none;
+    border-bottom-left-radius: 7px;
+    border-bottom-right-radius: 7px;
+    padding: 0px;
+}
+
+QToolButton#ZoomInBtn:hover,
+QToolButton#ZoomOutBtn:hover {
+    background-color: #334155;
+}
+
+QToolButton#ZoomInBtn:pressed,
+QToolButton#ZoomOutBtn:pressed {
+    background-color: #2563EB;
+}
+
 /* Sayfa Göstergesi [14 / 240] */
 QPushButton#PageIndicatorBtn {
     background-color: #020617;
@@ -140,6 +185,7 @@ QPushButton[barRole="colorDot"] {
     border-radius: 8px;
     padding: 2px;
 }
+QToolButton#MiniToolsBtn { padding-left: 11px; padding-right: 2px; }
 
 QPushButton[barRole="colorDot"]:hover {
     background-color: #334155;
@@ -311,6 +357,7 @@ QToolButton[pillRole="tool"], QToolButton[pillRole="nav"], QToolButton[pillRole=
     font-weight: 700;
     padding: 2px;
 }
+QToolButton#MiniToolsBtn { padding-left: 11px; padding-right: 2px; }
 QToolButton[pillRole="nav"] { background-color: #1D4ED8; border: 2px solid #60A5FA; font-size: 12px; }
 QToolButton[pillRole="tool"]:hover, QToolButton[pillRole="util"]:hover { background-color: #334155; }
 QToolButton[pillRole="tool"]:pressed, QToolButton[pillRole="util"]:pressed, QToolButton[pillRole="nav"]:pressed { background-color: #0B1120; }

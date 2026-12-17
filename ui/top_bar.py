@@ -8,7 +8,7 @@ from typing import Optional
 
 from PyQt5.QtCore import QRectF, QSize, Qt, pyqtSignal
 from PyQt5.QtGui import QColor, QGuiApplication, QPainter, QPen
-from PyQt5.QtWidgets import QFrame, QHBoxLayout, QPushButton, QSizePolicy, QToolButton, QWidget
+from PyQt5.QtWidgets import QFrame, QHBoxLayout, QPushButton, QSizePolicy, QToolButton, QVBoxLayout, QWidget
 
 from ui.icons import get_hl_icon, get_toggle_icon
 from ui.theme import PEN_COLORS, ensure_app_fonts
@@ -91,13 +91,13 @@ class ColorDot(QPushButton):
 # Kademe tanımları: (ad, icon_px, font_px, pad_v, pad_h, spacing, margin_h, dot_px, dot_w, btn_h, nav_w, page_min_w, page_pad_h, page_font_px, pres_font_px, pres_pad_h, icon_only_secondary)
 _TIER_SPECS = (
     # Kademe A (width >= 1460 px: Full HD %100/%125, 4K %150): Simge + Metin, 20px ikon, 12px font, 22px nokta
-    ("A", 20, 12, 5, 8, 5, 14, 22, 28, 46, 38, 86, 10, 14, 13, 11, False),
-    # Kademe B (1180 <= width < 1460 px: Full HD %150 = 1280 px): Simge + Metin, 17px ikon, 11px font, padding 4px 6px, spacing 3px, 18px nokta
-    ("B", 17, 11, 4, 6, 3, 8, 18, 23, 44, 32, 66, 6, 13, 12, 8, False),
+    ("A", 20, 12, 5, 7, 5, 12, 22, 27, 46, 38, 84, 9, 14, 13, 10, False),
+    # Kademe B (1180 <= width < 1460 px: Full HD %150 = 1280 px): Simge + Metin, 17px ikon, 11px font, padding 4px 5px, spacing 3px, 18px nokta
+    ("B", 17, 11, 4, 5, 3, 8, 18, 22, 44, 31, 64, 6, 13, 12, 8, False),
     # Kademe C (width < 1180 px: %175-%200 = 960 px veya yarım ekran): ikincil araçlar sadece simge; Sunum ve < 1 / N > yazılı
-    ("C", 18, 11, 4, 5, 3, 8, 18, 22, 42, 32, 62, 6, 12, 12, 8, True),
+    ("C", 18, 11, 4, 5, 3, 8, 18, 22, 42, 31, 60, 5, 12, 12, 8, True),
     # Kademe D (ultra dar pencere emniyet kademesi): sıfır çakışma garantisi
-    ("D", 16, 11, 2, 3, 2, 4, 14, 18, 38, 26, 50, 4, 11, 11, 6, True),
+    ("D", 16, 11, 2, 3, 2, 4, 14, 18, 38, 25, 48, 4, 11, 11, 6, True),
 )
 
 
@@ -109,6 +109,8 @@ class TopBar(QFrame):
     nextClicked = pyqtSignal()
     pageNumClicked = pyqtSignal()
     fitClicked = pyqtSignal()
+    zoomInClicked = pyqtSignal()
+    zoomOutClicked = pyqtSignal()
     twoPageClicked = pyqtSignal()
     toolSelected = pyqtSignal(str)       # pan | pen | hl | eraser
     colorSelected = pyqtSignal(str)      # red | blue | yellow | black
@@ -158,6 +160,45 @@ class TopBar(QFrame):
         lay.addWidget(self.page_btn)
         self._next = self._btn(lay, "", "next", self.nextClicked, tip="Sonraki sayfa")
         self._fit = self._btn(lay, "Sığdır ▾", "fit_width", self.fitClicked)
+
+        # Altlı üstlü kompakt [ + / - ] yakınlaştırma bloğu (Sığdır ▾ ile 2 Sayfa arasında)
+        self.zoom_stack = QFrame(self)
+        self.zoom_stack.setObjectName("ZoomStack")
+        self._zoom_icon_px = 14
+        z_lay = QVBoxLayout(self.zoom_stack)
+        z_lay.setContentsMargins(1, 1, 1, 1)
+        z_lay.setSpacing(0)
+        self.zoom_in_btn = QToolButton(self.zoom_stack)
+        self.zoom_in_btn.setObjectName("ZoomInBtn")
+        self.zoom_in_btn.setToolButtonStyle(Qt.ToolButtonIconOnly)
+        self.zoom_in_btn.setFocusPolicy(Qt.NoFocus)
+        self.zoom_in_btn.setToolTip("Yakınlaştır (+)")
+        self.zoom_in_btn.setAutoRepeat(True)
+        self.zoom_in_btn.setAutoRepeatDelay(320)
+        self.zoom_in_btn.setAutoRepeatInterval(110)
+        self.zoom_in_btn.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
+        self.zoom_in_btn.clicked.connect(lambda _c=False: self.zoomInClicked.emit())
+
+        self._zoom_div = QFrame(self.zoom_stack)
+        self._zoom_div.setObjectName("ZoomStackDivider")
+        self._zoom_div.setFixedHeight(1)
+
+        self.zoom_out_btn = QToolButton(self.zoom_stack)
+        self.zoom_out_btn.setObjectName("ZoomOutBtn")
+        self.zoom_out_btn.setToolButtonStyle(Qt.ToolButtonIconOnly)
+        self.zoom_out_btn.setFocusPolicy(Qt.NoFocus)
+        self.zoom_out_btn.setToolTip("Uzaklaştır (-)")
+        self.zoom_out_btn.setAutoRepeat(True)
+        self.zoom_out_btn.setAutoRepeatDelay(320)
+        self.zoom_out_btn.setAutoRepeatInterval(110)
+        self.zoom_out_btn.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
+        self.zoom_out_btn.clicked.connect(lambda _c=False: self.zoomOutClicked.emit())
+
+        z_lay.addWidget(self.zoom_in_btn, 1)
+        z_lay.addWidget(self._zoom_div)
+        z_lay.addWidget(self.zoom_out_btn, 1)
+        lay.addWidget(self.zoom_stack)
+
         self.two_page_btn = self._btn(
             lay, "2 Sayfa", "two_page", self.twoPageClicked,
             checkable=True, role="tool", tip="2 Sayfa Yan Yana (Çift Sayfa Görünümü)",
@@ -252,6 +293,11 @@ class TopBar(QFrame):
             else:
                 b.setIcon(get_toggle_icon(icon_name, icon_color, "#FFFFFF", isz, d))
             b.setIconSize(QSize(isz, isz))
+        z_isz = self._zoom_icon_px
+        self.zoom_in_btn.setIcon(get_toggle_icon("plus", "#F8FAFC", "#FFFFFF", z_isz, d))
+        self.zoom_in_btn.setIconSize(QSize(z_isz, z_isz))
+        self.zoom_out_btn.setIcon(get_toggle_icon("minus", "#F8FAFC", "#FFFFFF", z_isz, d))
+        self.zoom_out_btn.setIconSize(QSize(z_isz, z_isz))
 
     def _apply_tier_spec(self, spec: tuple) -> None:
         (tier_name, icon_px, font_px, pad_v, pad_h, spacing, margin_h,
@@ -281,6 +327,17 @@ class TopBar(QFrame):
         for nav_b in (self._prev, self._next):
             nav_b.setMinimumSize(nav_w, btn_h)
             nav_b.setFixedHeight(btn_h)
+
+        zoom_w = 34 if tier_name == "A" else (28 if tier_name == "B" else (27 if tier_name == "C" else 23))
+        z_isz = 14 if tier_name == "A" else (13 if tier_name in ("B", "C") else 11)
+        if z_isz != self._zoom_icon_px:
+            self._zoom_icon_px = z_isz
+            need_icons = True
+        self.zoom_stack.setFixedSize(zoom_w, btn_h)
+        top_half_h = max(12, (btn_h - 3) // 2)
+        bot_half_h = max(12, (btn_h - 3) - top_half_h)
+        self.zoom_in_btn.setFixedHeight(top_half_h)
+        self.zoom_out_btn.setFixedHeight(bot_half_h)
 
         # Sunum düğmesi Kademe A, B ve C'de her zaman yazılı kalır
         self._present.setToolButtonStyle(
@@ -312,6 +369,8 @@ class TopBar(QFrame):
         else:
             for b, _in, _ic in self._btn_meta:
                 b.setIconSize(QSize(icon_px, icon_px))
+            self.zoom_in_btn.setIconSize(QSize(self._zoom_icon_px, self._zoom_icon_px))
+            self.zoom_out_btn.setIconSize(QSize(self._zoom_icon_px, self._zoom_icon_px))
 
     def _apply_responsive_layout(self, force: bool = False) -> None:
         """Anlık genişliğe göre A/B/C kademesini seçer; minimumSize().width() > width() ise otomatik alt kademeye iner."""
@@ -379,7 +438,8 @@ class TopBar(QFrame):
         old_len = len(self.page_btn.text())
         self.page_btn.setText(new_txt)
         has = total > 0
-        for w in (self._prev, self._next, self.page_btn, self._fit, self._save, self._pages,
+        for w in (self._prev, self._next, self.page_btn, self._fit, self.zoom_stack,
+                  self.zoom_in_btn, self.zoom_out_btn, self._save, self._pages,
                   self._undo, self._blank, self.focus_btn):
             w.setEnabled(has)
         if len(new_txt) != old_len and self.width() > 0:

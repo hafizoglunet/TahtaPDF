@@ -27,9 +27,22 @@ import tempfile
 import zipfile
 from typing import List, Optional, Sequence, Tuple
 
-import fitz
 from PyQt5.QtCore import QBuffer, QByteArray, QIODevice
 from PyQt5.QtGui import QImage, QImageReader
+
+
+class _LazyFitz:
+    _mod = None
+
+    def __getattr__(self, name: str):
+        mod = _LazyFitz._mod
+        if mod is None:
+            import fitz as mod
+            _LazyFitz._mod = mod
+        return getattr(mod, name)
+
+
+fitz = _LazyFitz()
 
 DOC_EXTS = (".pdf", ".epub", ".xps", ".fb2", ".djvu")
 IMAGE_EXTS = (".jpg", ".jpeg", ".png", ".gif", ".tif", ".tiff", ".webp")
