@@ -597,7 +597,7 @@ from ui.canvas_view import CanvasView
 from ui.main_window import MainWindow
 from PyQt5.QtCore import QPoint as _QPoint
 
-assert APP_VERSION == "1.3.2" and "v1.3.2" in w.windowTitle(), (APP_VERSION, w.windowTitle())
+assert APP_VERSION == "1.3.3" and "v1.3.3" in w.windowTitle(), (APP_VERSION, w.windowTitle())
 _qs = QSettings("Hafizoglu", "TahtaPDF")
 for _k in ("eraser/size", "view/warm_paper", "recent/items"):
     _qs.remove(_k)
@@ -931,7 +931,7 @@ w2.engine.close(); w2.close()
 _dlgs.UPDATE_FETCH = lambda: {"version": "1.4.0", "url": "https://www.hafizoglu.net"}
 dlg = AboutDialog(w); dlg.update_btn.click(); QTest.qWait(400)
 assert "Yeni sürüm var: v1.4.0" in dlg.update_lbl.text() and dlg.update_btn.isEnabled()
-_dlgs.UPDATE_FETCH = lambda: {"version": "1.3.2"}
+_dlgs.UPDATE_FETCH = lambda: {"version": "1.3.3"}
 dlg.update_btn.click(); QTest.qWait(400); assert "güncel" in dlg.update_lbl.text()
 
 
@@ -944,7 +944,7 @@ dlg.update_btn.click(); QTest.qWait(400)
 assert "kontrol edilemedi" in dlg.update_lbl.text() and dlg.update_btn.isEnabled()
 _dlgs.UPDATE_FETCH = None
 dlg.close()
-assert "v1.3.2" in " ".join(l.text() for l in AboutDialog(w).findChildren(QLabel))
+assert "v1.3.3" in " ".join(l.text() for l in AboutDialog(w).findChildren(QLabel))
 for _k in ("eraser/size", "view/warm_paper", "recent/items"):
     _qs.remove(_k)
 print("V1.1.0 TESTLERI OK")
@@ -1684,7 +1684,7 @@ for _rw, _rh in ((1920, 1080), (1536, 864), (1280, 720), (960, 540)):
             )
     if _rw == 1280:
         # %150 (1280x720): tüm butonlar Simge + Metin kalır, hap < 500 px ve kalem kutusu dikeyde taşmaz
-        assert _tb._open.toolButtonStyle() == Qt.ToolButtonTextUnderIcon
+        assert _tb.file_btn.toolButtonStyle() == Qt.ToolButtonTextUnderIcon
         assert w.pill.height() < 500
         w.toggle_pen_popup("pen", _tb._tools["pen"])
         app.processEvents()
@@ -1692,7 +1692,7 @@ for _rw, _rh in ((1920, 1080), (1536, 864), (1280, 720), (960, 540)):
         w.pen_popup.hide()
     if _rw == 960:
         # %200 (960x540): ikincil araçlar sadece simge (toolTip korunur), Sunum ve sayfa sayacı yazılı kalır
-        assert _tb._open.toolButtonStyle() == Qt.ToolButtonIconOnly and _tb._open.toolTip()
+        assert _tb.file_btn.toolButtonStyle() == Qt.ToolButtonIconOnly and _tb.file_btn.toolTip()
         assert _tb._present.toolButtonStyle() != Qt.ToolButtonIconOnly and "Sunum" in _tb._present.text()
         assert "124 / 240" in _tb.page_btn.text()
 w.resize(1920, 1080)
@@ -2489,8 +2489,284 @@ w.exit_presentation()
 app.processEvents()
 print("V1.3.2 +/- YAKINLASTIRMA, MINI KAPSUL BUTONSUZ SURUKLEME VE E-POSTA TESTLERI OK")
 
+# ---------------------------------------------------------------- 22) v1.3.3: Splash, Dosya+Yazdir, Geri/Ileri, Lazy OCR, N+1 On-Hazirlama, Kenar Dokunusu, Spot Isigi, Kurtarma, Yer Imi, Kirpma, Bos Tahta, Koyu Kagit
+import subprocess
+from main import create_startup_splash
+
+# 22.1) Hafif karşılama ekranı (StartupSplash)
+_sp = create_startup_splash("TahtaPDF — Belge Açılıyor...")
+_sp.show()
+app.processEvents()
+assert not _sp.grab().isNull() and not _sp.findChildren(QLineEdit)
+_sp.set_status("Belge hazırlanıyor...")
+assert "hazırlanıyor" in _sp.status_text
+_sp.close()
+
+# 22.2) Tam lazy OCR ve lazy QtPrintSupport doğrulaması (temiz alt süreçte)
+_lazy_chk = subprocess.check_output(
+    [
+        sys.executable,
+        "-c",
+        (
+            "import os, sys; os.environ['QT_QPA_PLATFORM']='offscreen'; "
+            "from PyQt5.QtWidgets import QApplication; app = QApplication([]); "
+            "from ui.main_window import MainWindow; w = MainWindow(); w.show(); "
+            f"w.open_file({repr(_pdf_2p)}); app.processEvents(); "
+            "assert 'core.ocr_patch_engine' not in sys.modules; "
+            "assert 'PyQt5.QtPrintSupport' not in sys.modules; "
+            "w.engine.close(); print('LAZY_OK')"
+        ),
+    ],
+    text=True,
+    cwd=root_dir,
+)
+assert "LAZY_OK" in _lazy_chk, _lazy_chk
+
+# 22.3) Dosya ▾ açılır menüsü + lazy Yazdır (QPrinter PDF çıktısıyla)
 w.ink.clear(); w.engine._structural_dirty = False
-for _end_k in ("focus/action_mode", "view/two_page", "view/cover_page"):
+w.open_file(_pdf_2p)
+app.processEvents()
+w.top.file_btn.click()
+app.processEvents()
+assert w.file_popup.isVisible() and not w.file_popup.findChildren(QLineEdit)
+assert w.file_popup.open_btn.isEnabled() and w.file_popup.save_btn.isEnabled()
+assert w.file_popup.save_as_btn.isEnabled() and w.file_popup.print_btn.isEnabled()
+w.file_popup.hide()
+
+_print_pdf = os.path.join(_td_2p, "yazdirma_cikti.pdf")
+_prev_phook = mw.PRINT_DIALOG_HOOK
+def _fake_print_hook(printer, _parent):
+    printer.setOutputFormat(printer.PdfFormat)
+    printer.setOutputFileName(_print_pdf)
+    printer.setFromTo(1, 2)
+    return True
+mw.PRINT_DIALOG_HOOK = _fake_print_hook
+try:
+    assert w.print_document() is True
+    assert os.path.isfile(_print_pdf) and os.path.getsize(_print_pdf) > 500
+finally:
+    mw.PRINT_DIALOG_HOOK = _prev_phook
+
+# 22.4) Geri / İleri (Undo / Redo) yığını ve boş yığında pasif butonlar
+w.ink.clear()
+w._sync()
+assert not w.top._undo.isEnabled() and not w.top._redo.isEnabled()
+w.set_tool("pen")
+_u0 = c.page_to_screen(0, 110.0, 200.0)
+_u1 = c.page_to_screen(0, 260.0, 260.0)
+c._press(_u0); c._move(_u1); c._release(_u1)
+app.processEvents()
+assert len(w.ink.strokes(0)) == 1 and w.top._undo.isEnabled() and not w.top._redo.isEnabled()
+w.top._undo.click()
+app.processEvents()
+assert len(w.ink.strokes(0)) == 0 and not w.top._undo.isEnabled() and w.top._redo.isEnabled()
+w.top._redo.click()
+app.processEvents()
+assert len(w.ink.strokes(0)) == 1 and w.top._undo.isEnabled() and not w.top._redo.isEnabled()
+
+# 22.5) 100 belge sayfa hafızası + Hızlı Sayfa Yer İmi (Yıldızla)
+for _mi in range(14):
+    w.recent.update_page(os.path.join(_td_2p, f"ders_{_mi}.pdf"), _mi + 2)
+_mem0 = w.recent.get(os.path.join(_td_2p, "ders_0.pdf"))
+assert _mem0 is not None and _mem0["last_page"] == 2, _mem0
+assert w.toggle_bookmark(2) is True
+assert w.recent.is_bookmarked(_pdf_2p, 2) and 2 in w.drawer.bookmarks
+c.go_to(0); app.processEvents()
+w.drawer._jump_next_bookmark()
+app.processEvents()
+assert c.page == 2, c.page
+assert w.toggle_bookmark(2) is False and not w.recent.is_bookmarked(_pdf_2p, 2)
+
+# 22.6) Koyu Kağıt (Ters Renk) modu
+w._dark_paper_toggled(True)
+app.processEvents()
+assert c.dark_paper and not c.warm_paper and not c.grab().isNull()
+w._dark_paper_toggled(False)
+
+# 22.7) Spot Işığı (Fener): lazy oluşturma, daire/dikdörtgen, sürükle-taşı & boyutlandır, tek dokunuşla kapat (0 iz)
+assert not os.path.exists(os.path.join(root_dir, "ui", "geometry_tools.py")), "geometry_tools.py silinmiş olmalı"
+assert not hasattr(c, "geometry_overlay") and not hasattr(w, "toggle_ruler")
+_before_spot_img = c.grab().toImage()
+w.toggle_view_popup(w.top._fit); app.processEvents()
+assert hasattr(w.view_popup, "spotlight_btn") and not w.view_popup.spotlight_btn.isChecked()
+w.view_popup.hide()
+assert w.toggle_spotlight(True) is True
+app.processEvents()
+_sp_ov = w.spotlight
+assert _sp_ov.isVisible() and not _sp_ov.grab().isNull() and not _sp_ov.findChildren(QLineEdit)
+_sp_r0 = _sp_ov.spot_rect()
+_sp_ov.set_shape("rect")
+assert _sp_ov.shape == "rect"
+_sp_ov.adjust_size(30.0)
+assert _sp_ov.spot_rect().width() > _sp_r0.width()
+QTest.mouseClick(_sp_ov.close_btn, Qt.LeftButton)
+app.processEvents()
+assert not _sp_ov.isVisible() and c.grab().toImage() == _before_spot_img
+
+# 22.8) Seçili Alanı Kırp -> Panoya Kopyala & PNG Kaydet
+w.set_focus_mode("ask")
+w.set_tool("focus")
+_cr0 = c.page_to_screen(2, 70.0, 100.0)
+_cr1 = c.page_to_screen(2, 340.0, 260.0)
+c._press(_cr0); c._move(_cr1); c._release(_cr1)
+app.processEvents()
+assert w.selection_bar.isVisible() and w.selection_bar.copy_img_btn.isVisible() and w.selection_bar.save_png_btn.isVisible()
+w.selection_bar.copy_img_btn.click()
+app.processEvents()
+assert not QApplication.clipboard().image().isNull()
+c._press(_cr0); c._move(_cr1); c._release(_cr1)
+app.processEvents()
+_crop_png = os.path.join(_td_2p, "kirpilan_soru.png")
+assert w._act_selection_save_png(_crop_png) == _crop_png
+assert os.path.isfile(_crop_png) and open(_crop_png, "rb").read(8) == b"\x89PNG\r\n\x1a\n"
+
+# 22.9) Boş Tahta (Beyaz / Yeşil / Kareli) geçişi ve PDF'e dönüş
+_pg_before_wb = c.page
+w.top.board_btn.click()
+app.processEvents()
+assert w.whiteboard.isVisible() and w.top.board_btn.isChecked()
+for _bk in ("green", "grid", "white"):
+    w.whiteboard.set_board_kind(_bk)
+    assert not w.whiteboard.grab().isNull()
+w.whiteboard.back_btn.click()
+app.processEvents()
+assert not w.whiteboard.isVisible() and not w.top.board_btn.isChecked() and c.page == _pg_before_wb
+
+# 22.10) 350 ms hareketsizlikte N+1 arka plan ön-hazırlama (4 sayfa SlidingWindowCache sınırı korunur)
+w.ink.clear(); w.engine._structural_dirty = False
+w.set_two_page(False, persist=False)
+c.set_view_mode("single")
+c.set_fit_mode("page")
+w.engine.invalidate_cache()
+c.go_to(0)
+app.processEvents()
+assert not w.engine.is_page_cached(1, c.scale, c._dpr()), "Sayfa 1 hemen render edilmemeli (350 ms beklenmeli)"
+assert c._prerender_timer.isActive() and c._prerender_timer.interval() == 350
+# Çizim başlarken ön-hazırlama zamanlayıcısı durmalı
+w.set_tool("pen")
+_pt_draw = c.page_to_screen(0, 150.0, 200.0)
+c._press(_pt_draw)
+assert not c._prerender_timer.isActive()
+c._release(_pt_draw)
+w.ink.clear(); w._sync()
+# 350 ms hareketsizlik sonrası Sayfa 1 önbelleğe girmeli ve sınır <= 4 kalmalı
+QTest.qWait(420)
+app.processEvents()
+assert w.engine.is_page_cached(1, c.scale, c._dpr()), f"350 ms sonrası N+1 önbellekte olmalı: {w.engine.cached_page_indices}"
+assert len(w.engine.cached_page_indices) <= 4, w.engine.cached_page_indices
+
+# 22.11) Sunum Modu sol/sağ kenar dokunuşuyla sayfa çevirme (< 12 px, yalnızca Kaydır aracında)
+w.set_tool("pan")
+c.go_to(1); app.processEvents()
+# Normal modda kenar dokunuşu sayfa çevirmemeli
+_rx_edge = float(c.width() - 32)
+_lx_edge = 32.0
+_cy_edge = float(c.height() * 0.5)
+c._press(QPointF(_rx_edge, _cy_edge)); c._release(QPointF(_rx_edge, _cy_edge))
+app.processEvents()
+assert c.page == 1, "Normal modda kenar dokunuşu sayfa çevirmemeli"
+
+w.enter_presentation(); QTest.qWait(450)
+w.pill.set_minimized(True); app.processEvents()
+# Sağ kenar kısa dokunuş -> Sonraki Sayfa (1 -> 2)
+w.set_tool("pan")
+c._press(QPointF(_rx_edge, _cy_edge)); c._release(QPointF(_rx_edge + 4.0, _cy_edge - 3.0))
+app.processEvents()
+assert c.page == 2, ("Sunum sağ kenar dokunuşu ilerletmedi:", c.page)
+# Sol kenar kısa dokunuş -> Önceki Sayfa (2 -> 1)
+c._press(QPointF(_lx_edge, _cy_edge)); c._release(QPointF(_lx_edge + 3.0, _cy_edge))
+app.processEvents()
+assert c.page == 1, ("Sunum sol kenar dokunuşu geri almadı:", c.page)
+# Kalem aracındayken kenar dokunuşu sayfa çevirmemeli
+w.set_tool("pen")
+_pen_before = c.page
+c._press(QPointF(_rx_edge, _cy_edge)); c._release(QPointF(_rx_edge, _cy_edge))
+app.processEvents()
+assert c.page == _pen_before, "Kalem aracındayken kenar dokunuşu sayfa çevirmemeli"
+w.ink.clear()
+w.set_tool("pan")
+# Sürükleme (>= 12 px) kenar kısa dokunuşu sayılmamalı
+c._press(QPointF(_lx_edge, _cy_edge)); c._move(QPointF(_lx_edge + 30.0, _cy_edge)); c._release(QPointF(_lx_edge + 30.0, _cy_edge))
+app.processEvents()
+assert c.page == 1
+w.exit_presentation(); app.processEvents()
+
+# 22.12) Sıfır-kasma ani kapanma / elektrik kesintisi çizim kurtarma
+from core.ink_store import recovery_path_for, read_recovery_file
+_rec_dir = tempfile.mkdtemp(prefix="tahtapdf_rec_")
+_rec_pdf = os.path.join(_td_2p, "kurtarma_test.pdf")
+_rdoc = fitz.open()
+for _ri2 in range(3):
+    _rdoc.new_page(width=595, height=842).insert_text((72, 100), f"Kurtarma {_ri2 + 1}", fontsize=28)
+_rdoc.save(_rec_pdf); _rdoc.close()
+
+mw.RECOVERY_DIR_OVERRIDE = _rec_dir
+try:
+    w.ink.clear(); w.engine._structural_dirty = False
+    w.open_file(_rec_pdf); app.processEvents()
+    # Çizim yoksa kurtarma dosyası ve zamanlayıcı kesinlikle olmamalı
+    assert not w._recovery_timer.isActive()
+    assert not os.path.exists(recovery_path_for(_rec_pdf, _rec_dir))
+
+    # Çizim + metin yaması ekleyince 10 sn timer çalışır, arka planda atomik yazılır
+    w.set_tool("pen")
+    _d0 = c.page_to_screen(0, 120.0, 220.0)
+    _d1 = c.page_to_screen(0, 320.0, 300.0)
+    c._press(_d0); c._move(_d1); c._release(_d1)
+    w.ink.add_patch(0, TextPatch(rect=(80.0, 340.0, 320.0, 400.0), text="Kurtarilan Not"))
+    w._on_ink_changed()
+    assert w._recovery_timer.isActive() and w._recovery_timer.interval() == 10000
+    w._flush_recovery_async()
+    _rec_file = recovery_path_for(_rec_pdf, _rec_dir)
+    for _wt in range(30):
+        if os.path.isfile(_rec_file):
+            break
+        QTest.qWait(25)
+    assert os.path.isfile(_rec_file) and os.path.getsize(_rec_file) < 40000
+    assert read_recovery_file(_rec_pdf, _rec_dir) is not None
+
+    # Ani kapanma simülasyonu: PDF tekrar açılınca onay kancasıyla çizimler ve yama geri yüklenmeli
+    w.ink.clear(); w.engine._structural_dirty = False
+    w.engine.close()
+    _prompts = []
+    mw.RECOVERY_PROMPT_HOOK = lambda fp, _d: (_prompts.append(fp), True)[-1]
+    assert w.open_files([_rec_pdf]) is True
+    assert len(_prompts) == 1
+    assert len(w.ink.strokes(0)) == 1 and len(w.ink.patches_on(0)) == 1
+    assert w.ink.patches_on(0)[0].text == "Kurtarilan Not" and w.has_unsaved()
+
+    # Normal kayıt sonrası kurtarma dosyası silinmeli
+    _prev_save_cls = mw.SaveChoiceDialog
+    mw.SaveChoiceDialog = FakeSave
+    FakeSave.choice = "overwrite"
+    try:
+        assert w.save() is True
+    finally:
+        mw.SaveChoiceDialog = _prev_save_cls
+    assert not os.path.isfile(_rec_file), "Kayıt sonrası geçici kurtarma dosyası silinmeliydi"
+
+    # Kullanıcı geri yüklemeyi reddederse geçici kurtarma dosyası silinmeli
+    c._press(_d0); c._move(_d1); c._release(_d1)
+    w._flush_recovery_async()
+    for _wt in range(30):
+        if os.path.isfile(_rec_file):
+            break
+        QTest.qWait(25)
+    assert os.path.isfile(_rec_file)
+    w.ink.clear(); w.engine._structural_dirty = False; w.engine.close()
+    mw.RECOVERY_PROMPT_HOOK = lambda _fp, _d: False
+    assert w.open_files([_rec_pdf]) is True
+    assert not os.path.isfile(_rec_file), "Reddedilen kurtarma dosyası silinmeliydi"
+    assert not w.ink.has_ink()
+finally:
+    mw.RECOVERY_PROMPT_HOOK = None
+    mw.RECOVERY_DIR_OVERRIDE = None
+    w._clear_recovery(_rec_pdf)
+
+print("V1.3.3 SPLASH, DOSYA+YAZDIR, GERI/ILERI, LAZY OCR, N+1 ON-HAZIRLAMA, KENAR DOKUNUSU, SPOT ISIGI, KURTARMA, YER IMI, KIRPMA, BOS TAHTA VE KOYU KAGIT OK")
+
+w.ink.clear(); w.engine._structural_dirty = False
+for _end_k in ("focus/action_mode", "view/two_page", "view/cover_page", "view/dark_paper", "recent/page_memory", "recent/bookmarks"):
     _qs.remove(_end_k)
 _qs.sync()
 print("2 SAYFA YAN YANA, KAPAK ESLESMESI VE SLIDING WINDOW CACHE TESTLERI OK")

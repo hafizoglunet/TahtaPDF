@@ -5,6 +5,8 @@
 from __future__ import annotations
 
 import os
+import sys
+import threading
 from typing import Optional, Sequence, Tuple
 
 from PyQt5.QtCore import QPoint, QRect, QRectF, QSettings, Qt, QTimer, pyqtSignal
@@ -13,7 +15,14 @@ from PyQt5.QtWidgets import (QFileDialog, QLabel, QMainWindow, QMessageBox, QPus
                              QVBoxLayout, QWidget)
 
 from core import APP_NAME, APP_VERSION
-from core.ink_store import InkStore, TextPatch
+from core.ink_store import (
+    InkStore,
+    TextPatch,
+    read_recovery_file,
+    recovery_path_for,
+    remove_recovery_file,
+    write_recovery_snapshot_atomic,
+)
 from core.pdf_engine import PdfEngine
 from core.recent_and_usb import RecentStore
 from ui.canvas_view import CanvasView, WelcomePanel
@@ -34,6 +43,10 @@ from ui.top_bar import TopBar
 
 LINK_DIALOG_HOOK = None
 SaveChoiceDialog = None  # test kancası; None ise ui.dialogs.SaveChoiceDialog gecikmeli yüklenir
+PRINT_DIALOG_HOOK = None  # test kancası; None ise QPrintDialog açılır
+RECOVERY_PROMPT_HOOK = None  # test kancası: fn(file_path, rec_data) -> bool
+RECOVERY_DIR_OVERRIDE: Optional[str] = None
+RECOVERY_DEBOUNCE_MS = 10000
 
 ERASER_SIZES = {"normal": 20.0, "wide": 44.0}
 _FIRST_RUN_SETTINGS_KEY = "first_run_setup_done"
@@ -151,9 +164,20 @@ class MainWindow(QMainWindow):
         self._view_popup = None
         self._focus_popup = None
         self._selection_bar = None
+        self._file_popup = None
+        self._spotlight = None
+        self._whiteboard = None
         self._detected_focus_target: Optional[dict] = None
         self.drawer.ink_painter = self._paint_thumb_ink
         self.recent = RecentStore()
+        self._page_mem_timer = QTimer(self)
+        self._page_mem_timer.setSingleShot(True)
+        self._page_mem_timer.setInterval(2000)
+        self._page_mem_timer.timeout.connect(self.recent.flush)
+        self._recovery_timer = QTimer(self)
+        self._recovery_timer.setSingleShot(True)
+        self._recovery_timer.setInterval(RECOVERY_DEBOUNCE_MS)
+        self._recovery_timer.timeout.connect(self._flush_recovery_async)
         self.welcome = WelcomePanel(self.stage, self.recent)
         self.welcome.openFile.connect(self.open_file)
         self.welcome.openDialog.connect(self.open_dialog)
@@ -176,6 +200,7 @@ class MainWindow(QMainWindow):
             self.focus_action_mode = "ask"
         self.canvas.eraser_px = ERASER_SIZES.get(str(_qs.value("eraser/size", "normal")), 20.0)
         self.canvas.warm_paper = str(_qs.value("view/warm_paper", "false")).lower() in ("true", "1")
+        self.canvas.dark_paper = str(_qs.value("view/dark_paper", "false")).lower() in ("true", "1")
         self.canvas.two_page = str(_qs.value("view/two_page", "false")).lower() in ("true", "1")
         self.canvas.cover_page = str(_qs.value("view/cover_page", "false")).lower() in ("true", "1")
         saved_extra = str(_qs.value("pen/extra_color", "#0F172A"))
@@ -185,6 +210,7 @@ class MainWindow(QMainWindow):
         self.stage.resized.connect(self._layout_overlays)
 
         t = self.top
+        t.fileMenuClicked.connect(lambda: self.toggle_file_popup(self.top.file_btn))
         t.openClicked.connect(self.open_dialog)
         t.saveClicked.connect(self.save)
         t.pagesClicked.connect(self.toggle_drawer)
@@ -199,8 +225,10 @@ class MainWindow(QMainWindow):
         t.toolSelected.connect(lambda k: self.on_tool_tap(k, self.top._tools.get(k)))
         t.colorSelected.connect(self.set_color)
         t.undoClicked.connect(self.undo)
+        t.redoClicked.connect(self.redo)
         t.focusClicked.connect(lambda: self.on_focus(self.top.focus_btn))
         t.blankClicked.connect(self.add_blank_page)
+        t.whiteboardClicked.connect(self.toggle_whiteboard)
         t.presentClicked.connect(self.toggle_presentation)
         t.aboutClicked.connect(self._open_about_dialog)
 
@@ -227,6 +255,7 @@ class MainWindow(QMainWindow):
         d.blankRequested.connect(self.add_blank_page)
         d.pdfRequested.connect(self.add_pdf)
         d.rangeRequested.connect(self.select_range)
+        d.bookmarkToggled.connect(self.toggle_bookmark)
 
         def sc(keys, fn):
             for k in keys:
@@ -240,7 +269,9 @@ class MainWindow(QMainWindow):
         sc(["Left", "Up", "PgUp"], lambda: self._nav(-1))
         sc(["Ctrl+O"], self.open_dialog)
         sc(["Ctrl+S"], self.save)
+        sc(["Ctrl+P"], self.print_document)
         sc(["Ctrl+Z"], self.undo)
+        sc(["Ctrl+Y", "Ctrl+Shift+Z"], self.redo)
         sc(["Ctrl++", "Ctrl+="], self.canvas.zoom_in)
         sc(["Ctrl+-"], self.canvas.zoom_out)
 
@@ -345,6 +376,39 @@ class MainWindow(QMainWindow):
         return self._eraser_popup
 
     @property
+    def file_popup(self):
+        if self._file_popup is None:
+            from ui.quick_popups import FileMenuPopup
+            fp = FileMenuPopup(self.stage)
+            fp.openRequested.connect(self.open_dialog)
+            fp.saveRequested.connect(self.save)
+            fp.saveAsRequested.connect(self.save_as_dialog)
+            fp.printRequested.connect(self.print_document)
+            fp.recentSelected.connect(self.open_file)
+            self._file_popup = fp
+        return self._file_popup
+
+    @property
+    def spotlight(self):
+        if self._spotlight is None:
+            from ui.spotlight_overlay import SpotlightOverlay
+            sp = SpotlightOverlay(self.stage)
+            sp.closed.connect(self._on_spotlight_closed)
+            sp.relayout()
+            self._spotlight = sp
+        return self._spotlight
+
+    @property
+    def whiteboard(self):
+        if self._whiteboard is None:
+            from ui.whiteboard_overlay import WhiteboardOverlay
+            wb = WhiteboardOverlay(self.stage)
+            wb.closed.connect(self._on_whiteboard_closed)
+            wb.relayout()
+            self._whiteboard = wb
+        return self._whiteboard
+
+    @property
     def view_popup(self):
         if self._view_popup is None:
             from ui.quick_popups import ViewPopup
@@ -354,6 +418,9 @@ class MainWindow(QMainWindow):
             vp.coverModeToggled.connect(self.set_cover_page)
             vp.fitRequested.connect(self._fit_requested)
             vp.warmToggled.connect(self._warm_toggled)
+            vp.darkPaperToggled.connect(self._dark_paper_toggled)
+            vp.spotlightToggled.connect(self.toggle_spotlight)
+            vp.bookmarkToggled.connect(self.toggle_bookmark)
             self._view_popup = vp
         return self._view_popup
 
@@ -363,6 +430,7 @@ class MainWindow(QMainWindow):
             from ui.quick_popups import FocusModePopup
             fp = FocusModePopup(self.stage)
             fp.modeSelected.connect(self._focus_mode_selected)
+            fp.spotlightToggled.connect(self.toggle_spotlight)
             self._focus_popup = fp
         return self._focus_popup
 
@@ -374,6 +442,8 @@ class MainWindow(QMainWindow):
             sb.zoomClicked.connect(self._act_selection_zoom)
             sb.captureClicked.connect(self._act_selection_capture)
             sb.patchClicked.connect(self._act_selection_patch)
+            sb.copyImgClicked.connect(self._act_selection_copy_image)
+            sb.savePngClicked.connect(self._act_selection_save_png)
             sb.linkClicked.connect(self._act_selection_link)
             sb.cancelClicked.connect(self._cancel_selection)
             self._selection_bar = sb
@@ -392,6 +462,10 @@ class MainWindow(QMainWindow):
         self.toast.reposition()
         if self._curtain is not None:
             self._curtain.relayout()
+        if self._spotlight is not None:
+            self._spotlight.relayout()
+        if self._whiteboard is not None:
+            self._whiteboard.relayout()
         if self._focus_bar is not None:
             self._focus_bar.adjustSize()
             self._focus_bar.move((s.width() - self._focus_bar.width()) // 2, 20)
@@ -415,6 +489,7 @@ class MainWindow(QMainWindow):
             else None
         )
         self.top.sync(self.tool, self.color, self._focus_armed(), page, total, spread=sp, two_page=self.canvas.two_page)
+        self.top.set_undo_redo(self.ink.can_undo(), self.ink.can_redo(), has_doc=total > 0)
         if self._pill is not None:
             self._pill.sync(self.tool, self.color, self._focus_armed(), page, total, spread=sp)
 
@@ -460,7 +535,7 @@ class MainWindow(QMainWindow):
         self.set_tool(tool)
 
     def _hide_popups(self) -> None:
-        for pp in (self._pen_popup, self._eraser_popup, self._view_popup, self._focus_popup):
+        for pp in (self._pen_popup, self._eraser_popup, self._view_popup, self._focus_popup, self._file_popup):
             if pp is not None:
                 pp.hide()
         self._cancel_selection()
@@ -493,7 +568,7 @@ class MainWindow(QMainWindow):
         if pp.is_open_for(mode):
             pp.hide()
             return
-        for other in (self._eraser_popup, self._view_popup, self._focus_popup):
+        for other in (self._eraser_popup, self._view_popup, self._focus_popup, self._file_popup):
             if other is not None:
                 other.hide()
         cfg = self.canvas.pen_cfg if mode == "pen" else self.canvas.hl_cfg
@@ -511,6 +586,30 @@ class MainWindow(QMainWindow):
         pp.open_for(self._eraser_key())
         self._place_popup(pp, anchor)
 
+    def toggle_file_popup(self, anchor) -> None:
+        pp = self.file_popup
+        if pp.isVisible():
+            pp.hide()
+            return
+        for other in (self._pen_popup, self._eraser_popup, self._view_popup, self._focus_popup):
+            if other is not None:
+                other.hide()
+        pp.open_for(self.engine.is_open, self.recent.list())
+        self._place_popup(pp, anchor)
+
+    def _view_popup_state_kwargs(self) -> dict:
+        spot_on = bool(self._spotlight is not None and self._spotlight.isVisible())
+        bm_on = bool(
+            self.engine.is_open
+            and self.engine.file_path
+            and self.recent.is_bookmarked(self.engine.file_path, self.canvas.page)
+        )
+        return {
+            "dark_paper": self.canvas.dark_paper,
+            "spotlight_on": spot_on,
+            "bookmarked": bm_on,
+        }
+
     def _reopen_view_popup_if_visible(self) -> None:
         if self._view_popup is not None and self._view_popup.isVisible():
             self._view_popup.open_for(
@@ -519,6 +618,7 @@ class MainWindow(QMainWindow):
                 self.canvas.view_mode,
                 self.canvas.two_page,
                 self.canvas.cover_page,
+                **self._view_popup_state_kwargs(),
             )
 
     def toggle_view_popup(self, anchor) -> None:
@@ -526,7 +626,7 @@ class MainWindow(QMainWindow):
         if pp.isVisible():
             pp.hide()
             return
-        for other in (self._pen_popup, self._eraser_popup, self._focus_popup):
+        for other in (self._pen_popup, self._eraser_popup, self._focus_popup, self._file_popup):
             if other is not None:
                 other.hide()
         pp.open_for(
@@ -535,6 +635,7 @@ class MainWindow(QMainWindow):
             self.canvas.view_mode,
             self.canvas.two_page,
             self.canvas.cover_page,
+            **self._view_popup_state_kwargs(),
         )
         self._place_popup(pp, anchor)
 
@@ -543,10 +644,11 @@ class MainWindow(QMainWindow):
         if pp.isVisible():
             pp.hide()
             return
-        for other in (self._pen_popup, self._eraser_popup, self._view_popup):
+        for other in (self._pen_popup, self._eraser_popup, self._view_popup, self._file_popup):
             if other is not None:
                 other.hide()
-        pp.open_for(self.focus_action_mode)
+        spot_on = bool(self._spotlight is not None and self._spotlight.isVisible())
+        pp.open_for(self.focus_action_mode, spotlight_on=spot_on)
         self._place_popup(pp, anchor)
 
     def set_focus_mode(self, key: str) -> None:
@@ -579,6 +681,8 @@ class MainWindow(QMainWindow):
         n = self.ink.clear_page(self.canvas.page)
         self.canvas.update()
         self._invalidate_visible_thumbs()
+        self.top.set_undo_redo(self.ink.can_undo(), self.ink.can_redo(), has_doc=self.engine.is_open)
+        self._schedule_recovery()
         self._update_title()
         self.toast.show_text("%d çizim temizlendi (Geri Al ile geri gelir)" % n if n else "Bu sayfada çizim yok", 2200)
 
@@ -630,8 +734,68 @@ class MainWindow(QMainWindow):
 
     def _warm_toggled(self, on: bool) -> None:
         self.canvas.warm_paper = bool(on)
+        if on:
+            self.canvas.dark_paper = False
+            QSettings("Hafizoglu", "TahtaPDF").setValue("view/dark_paper", False)
         self.canvas.update()
         QSettings("Hafizoglu", "TahtaPDF").setValue("view/warm_paper", bool(on))
+        self._reopen_view_popup_if_visible()
+
+    def _dark_paper_toggled(self, on: bool) -> None:
+        self.canvas.dark_paper = bool(on)
+        if on:
+            self.canvas.warm_paper = False
+            QSettings("Hafizoglu", "TahtaPDF").setValue("view/warm_paper", False)
+        self.canvas.update()
+        QSettings("Hafizoglu", "TahtaPDF").setValue("view/dark_paper", bool(on))
+        self._reopen_view_popup_if_visible()
+        self.toast.show_text("Koyu Kağıt (Ters Renk) açıldı" if on else "Koyu Kağıt kapatıldı", 1600)
+
+    def toggle_spotlight(self, on: Optional[bool] = None) -> bool:
+        if on is False and self._spotlight is None:
+            return False
+        sp = self.spotlight
+        flag = (not sp.isVisible()) if on is None else bool(on)
+        if flag:
+            self._hide_popups()
+            sp.open_spotlight()
+            self._raise_overlays()
+        else:
+            sp.close_spotlight()
+        self._reopen_view_popup_if_visible()
+        return flag
+
+    def _on_spotlight_closed(self) -> None:
+        self._reopen_view_popup_if_visible()
+        if self._focus_popup is not None and self._focus_popup.isVisible():
+            self._focus_popup.spotlight_btn.setChecked(False)
+
+    def toggle_bookmark(self, page_idx: Optional[int] = None) -> bool:
+        if not self.engine.is_open or not self.engine.file_path:
+            return False
+        pg = self.canvas.page if page_idx is None else int(page_idx)
+        added = self.recent.toggle_bookmark(self.engine.file_path, pg)
+        self.drawer.set_bookmarks(self.recent.get_bookmarks(self.engine.file_path))
+        self._reopen_view_popup_if_visible()
+        self.toast.show_text(
+            "Sayfa %d yıldızlandı (yer imi eklendi)" % (pg + 1) if added else "Sayfa %d yıldızı kaldırıldı" % (pg + 1),
+            1600,
+        )
+        return added
+
+    def toggle_whiteboard(self) -> bool:
+        wb = self.whiteboard
+        if wb.isVisible():
+            wb.close_board()
+            return False
+        self._hide_popups()
+        wb.open_board()
+        self.top.set_whiteboard(True)
+        self._raise_overlays()
+        return True
+
+    def _on_whiteboard_closed(self) -> None:
+        self.top.set_whiteboard(False)
 
     def toggle_curtain(self) -> None:
         self.curtain.toggle()
@@ -761,6 +925,48 @@ class MainWindow(QMainWindow):
             r_copy = QRectF(pr)
             QTimer.singleShot(0, lambda: self.open_patch_for_region(pg, r_copy))
 
+    def _act_selection_copy_image(self) -> bool:
+        sel = self.canvas.pending_selection
+        self._cancel_selection()
+        if sel is None:
+            return False
+        pg, pr = sel
+        img = self.canvas.render_region_image(pg, QRectF(pr), dpi=200)
+        if img.isNull():
+            self.toast.show_text("Seçili alan görsele dönüştürülemedi", 1800)
+            return False
+        from PyQt5.QtWidgets import QApplication
+        cb = QApplication.clipboard()
+        if cb is not None:
+            cb.setImage(img)
+        self.toast.show_text("Seçili alan görsel olarak panoya kopyalandı", 1800)
+        return True
+
+    def _act_selection_save_png(self, save_path: str = "") -> str:
+        sel = self.canvas.pending_selection
+        self._cancel_selection()
+        if sel is None:
+            return ""
+        pg, pr = sel
+        img = self.canvas.render_region_image(pg, QRectF(pr), dpi=200)
+        if img.isNull():
+            self.toast.show_text("Seçili alan görsele dönüştürülemedi", 1800)
+            return ""
+        target = save_path if isinstance(save_path, str) else ""
+        if not target:
+            base = os.path.splitext(self.engine.file_path or "secim")[0]
+            default_name = f"{base}_Sayfa{pg + 1}.png"
+            target, _ = QFileDialog.getSaveFileName(self, "Seçili Alanı PNG Olarak Kaydet", default_name, "PNG Görseli (*.png)")
+        if not target:
+            return ""
+        if not target.lower().endswith(".png"):
+            target += ".png"
+        if img.save(target, "PNG"):
+            self.toast.show_text("PNG kaydedildi: %s" % os.path.basename(target), 2200)
+            return target
+        self.toast.show_text("PNG kaydedilemedi", 1800)
+        return ""
+
     def _on_patch_tapped(self, page_idx: int, patch: TextPatch) -> None:
         QTimer.singleShot(0, lambda pg=page_idx, pt=patch: self.open_patch_for_region(pg, None, existing_patch=pt))
 
@@ -782,6 +988,8 @@ class MainWindow(QMainWindow):
         return None
 
     def open_capture_for_region(self, page_idx: int, pdf_rect) -> None:
+        if "core.ocr_patch_engine" not in sys.modules:
+            self.toast.show_text("Türkçe OCR motoru hazırlanıyor...", 1200)
         from ui.ocr_dialogs import TextCaptureDialog
         existing = self._find_overlapping_patch(page_idx, pdf_rect)
         if existing is not None and existing.text.strip():
@@ -834,6 +1042,8 @@ class MainWindow(QMainWindow):
         """
         if existing_patch is None and pdf_rect is not None:
             existing_patch = self._find_overlapping_patch(page_idx, pdf_rect)
+        if "core.ocr_patch_engine" not in sys.modules:
+            self.toast.show_text("Türkçe OCR motoru hazırlanıyor...", 1200)
 
         if existing_patch is not None:
             rect_tup = existing_patch.bounds()
@@ -953,7 +1163,70 @@ class MainWindow(QMainWindow):
 
     def _on_ink_changed(self) -> None:
         self._invalidate_visible_thumbs()
+        self.top.set_undo_redo(self.ink.can_undo(), self.ink.can_redo(), has_doc=self.engine.is_open)
+        self._schedule_recovery()
         self._update_title()
+
+    # ------------------------------------------------------------ sıfır-kasma ani kapanma kurtarma
+    def _schedule_recovery(self) -> None:
+        if not self.engine.is_open or not self.engine.file_path:
+            self._recovery_timer.stop()
+            return
+        if not self.ink.has_ink():
+            self._recovery_timer.stop()
+            remove_recovery_file(self.engine.file_path, RECOVERY_DIR_OVERRIDE)
+            return
+        self._recovery_timer.start(RECOVERY_DEBOUNCE_MS)
+
+    def _flush_recovery_async(self) -> None:
+        if not self.engine.is_open or not self.engine.file_path or not self.ink.has_ink():
+            return
+        if self.canvas._g is not None:
+            # Kullanıcı tam çizim yaparken diske yazma; 2 sn ertele
+            self._recovery_timer.start(2000)
+            return
+        snap = self.ink.export_recovery_snapshot(self.engine.file_path)
+        if not snap:
+            return
+        target = recovery_path_for(self.engine.file_path, RECOVERY_DIR_OVERRIDE)
+        t = threading.Thread(target=write_recovery_snapshot_atomic, args=(snap, target), daemon=True)
+        t.start()
+
+    def _clear_recovery(self, path: Optional[str]) -> None:
+        self._recovery_timer.stop()
+        remove_recovery_file(path, RECOVERY_DIR_OVERRIDE)
+
+    def _check_crash_recovery(self, path: Optional[str]) -> bool:
+        if not path:
+            return False
+        rec_data = read_recovery_file(path, RECOVERY_DIR_OVERRIDE)
+        if rec_data is None:
+            return False
+        if RECOVERY_PROMPT_HOOK is not None:
+            restore = bool(RECOVERY_PROMPT_HOOK(path, rec_data))
+        else:
+            mb = QMessageBox(
+                QMessageBox.Question,
+                APP_NAME,
+                "Önceki oturumdan kaydedilmemiş çizimler bulundu. Geri yüklensin mi?",
+                parent=self,
+            )
+            yes_b = mb.addButton("✓ Geri Yükle", QMessageBox.AcceptRole)
+            no_b = mb.addButton("🗑️ Sil (Yükleme)", QMessageBox.RejectRole)
+            yes_b.setFocusPolicy(Qt.NoFocus)
+            no_b.setFocusPolicy(Qt.NoFocus)
+            mb.exec_()
+            restore = (mb.clickedButton() is yes_b)
+        if restore:
+            cnt = self.ink.load_recovery_dict(rec_data)
+            self.canvas.update()
+            self._invalidate_visible_thumbs()
+            self.top.set_undo_redo(self.ink.can_undo(), self.ink.can_redo(), has_doc=self.engine.is_open)
+            self._update_title()
+            self.toast.show_text("Önceki oturumdan %d çizim/yama geri yüklendi" % cnt, 2600)
+            return True
+        remove_recovery_file(path, RECOVERY_DIR_OVERRIDE)
+        return False
 
     def _present_resolved_target(self, target: Optional[dict]) -> None:
         if not target:
@@ -1009,15 +1282,34 @@ class MainWindow(QMainWindow):
 
     def _on_page_changed(self, i: int) -> None:
         if self.engine.file_path:
-            self.recent.update_page(self.engine.file_path, i + 1)
-        self.drawer.set_current(i)
+            self.recent.update_page(self.engine.file_path, i + 1, flush=False)
+            self._page_mem_timer.start()
+        if self.drawer.isVisible():
+            self.drawer.set_current(i)
         self._sync()
-        self._update_title()
 
     def undo(self) -> None:
+        if self._whiteboard is not None and self._whiteboard.isVisible():
+            if not self._whiteboard.undo():
+                self.toast.show_text("Tahtada geri alınacak işlem yok", 1200)
+            return
         if not self.canvas.undo():
             self.toast.show_text("Geri alınacak işlem yok", 1200)
         self._invalidate_visible_thumbs()
+        self.top.set_undo_redo(self.ink.can_undo(), self.ink.can_redo(), has_doc=self.engine.is_open)
+        self._schedule_recovery()
+        self._update_title()
+
+    def redo(self) -> None:
+        if self._whiteboard is not None and self._whiteboard.isVisible():
+            if not self._whiteboard.redo():
+                self.toast.show_text("Tahtada ileri alınacak işlem yok", 1200)
+            return
+        if not self.canvas.redo():
+            self.toast.show_text("İleri alınacak işlem yok", 1200)
+        self._invalidate_visible_thumbs()
+        self.top.set_undo_redo(self.ink.can_undo(), self.ink.can_redo(), has_doc=self.engine.is_open)
+        self._schedule_recovery()
         self._update_title()
 
     def _nav(self, d: int) -> None:
@@ -1031,9 +1323,13 @@ class MainWindow(QMainWindow):
     def on_escape(self) -> None:
         if any(
             pp is not None and pp.isVisible()
-            for pp in (self._pen_popup, self._eraser_popup, self._view_popup, self._focus_popup, self._selection_bar)
+            for pp in (self._pen_popup, self._eraser_popup, self._view_popup, self._focus_popup, self._file_popup, self._selection_bar)
         ):
             self._hide_popups()
+        elif self._whiteboard is not None and self._whiteboard.isVisible():
+            self._whiteboard.close_board()
+        elif self._spotlight is not None and self._spotlight.isVisible():
+            self._spotlight.close_spotlight()
         elif self._numpad is not None and self._numpad.isVisible():
             self._numpad.close()
         elif self.drawer.isVisible():
@@ -1161,6 +1457,7 @@ class MainWindow(QMainWindow):
         self._was_maximized = self.isMaximized() or not self.isFullScreen()
         self.top.hide()
         self.showFullScreen()
+        self.canvas.edge_tap_nav = True
         self.canvas.set_view_mode("single")    # F5 sunumda yatay slaytlar için otomatik Tek Sayfa görünümü
         self.pill.set_minimized(False)
         self._ensure_pill()
@@ -1187,6 +1484,8 @@ class MainWindow(QMainWindow):
         for w in (
             self.welcome,
             self._curtain,
+            self._spotlight,
+            self._whiteboard,
             self._focus_bar,
             self._selection_bar,
             self._pill,
@@ -1194,6 +1493,7 @@ class MainWindow(QMainWindow):
             self._eraser_popup,
             self._view_popup,
             self._focus_popup,
+            self._file_popup,
             self._numpad,
             self.toast,
         ):
@@ -1222,6 +1522,7 @@ class MainWindow(QMainWindow):
         if not self.presenting:
             return
         self.presenting = False
+        self.canvas.edge_tap_nav = False
         self.pill.hide()
         self.top.show()
         if self._was_maximized:
@@ -1278,6 +1579,10 @@ class MainWindow(QMainWindow):
             return False
         if not self._confirm_unsaved():
             return False
+        prev_path = self.engine.file_path
+        self._page_mem_timer.stop()
+        self.recent.flush()
+        self._clear_recovery(prev_path)
         ok, err = self.engine.open_files(paths)
         if not ok:
             QMessageBox.warning(self, APP_NAME, err)
@@ -1290,11 +1595,16 @@ class MainWindow(QMainWindow):
         if rec and int(rec.get("last_page", 1)) > 1:           # kalınan sayfadan aç
             start = max(0, min(int(rec["last_page"]) - 1, self.engine.page_count - 1))
         self.canvas.reload(start)
+        restored = False
         if len(paths) == 1:
             self.recent.touch(self.engine.file_path, self.engine.page_count, start + 1)
+            self.drawer.set_bookmarks(self.recent.get_bookmarks(self.engine.file_path))
+            restored = self._check_crash_recovery(self.engine.file_path)
+        else:
+            self.drawer.set_bookmarks([])
         if len(paths) > 1:
             self.toast.show_text("%d görsel birleştirildi (%d sayfa)" % (len(paths), self.engine.page_count), 2400)
-        elif start > 0:
+        elif start > 0 and not restored:
             self.toast.show_text("Kaldığınız sayfa açıldı: Sayfa %d" % (start + 1), 2600)
         self._update_welcome()
         self._sync()
@@ -1334,12 +1644,116 @@ class MainWindow(QMainWindow):
             QMessageBox.critical(self, APP_NAME, "Kaydedilemedi:\n%s" % ex)
             return False
         self.ink.clear()
+        self._clear_recovery(src)
+        self._clear_recovery(self.engine.file_path)
         self.canvas.reload(min(self.canvas.page, self.engine.page_count - 1))
         if self.drawer.isVisible():
             self.drawer.refresh(self.canvas.page)
         self.recent.touch(self.engine.file_path, self.engine.page_count, self.canvas.page + 1)
         self.toast.show_text("Kaydedildi: %s" % {"incremental": "fark kaydı", "copy": os.path.basename(self.engine.file_path)}.get(mode, "tam kayıt"))
         self._update_title()
+        return True
+
+    def save_as_dialog(self, target_path: str = "") -> bool:
+        if not self.engine.is_open:
+            return False
+        dst = target_path if isinstance(target_path, str) else ""
+        if not dst:
+            stem = os.path.splitext(self.engine.file_path or "belge")[0]
+            default_dst = stem + (".pdf" if stem.endswith("_Cozumlu") else "_Cozumlu.pdf")
+            dst, _ = QFileDialog.getSaveFileName(self, "Farklı Kaydet", default_dst, "PDF Dosyaları (*.pdf)")
+        if not dst:
+            return False
+        if not dst.lower().endswith(".pdf"):
+            dst += ".pdf"
+        src_before = self.engine.file_path
+        try:
+            self.engine.save_as(dst, self.ink.burn)
+        except Exception as ex:  # noqa: BLE001
+            QMessageBox.critical(self, APP_NAME, "Kaydedilemedi:\n%s" % ex)
+            return False
+        self.ink.clear()
+        self._clear_recovery(src_before)
+        self._clear_recovery(self.engine.file_path)
+        self.canvas.reload(min(self.canvas.page, self.engine.page_count - 1))
+        if self.drawer.isVisible():
+            self.drawer.refresh(self.canvas.page)
+        self.recent.touch(self.engine.file_path, self.engine.page_count, self.canvas.page + 1)
+        self.toast.show_text("Farklı kaydedildi: %s" % os.path.basename(self.engine.file_path), 2200)
+        self._update_title()
+        return True
+
+    def print_document(self) -> bool:
+        """Aktif belgeyi üzerindeki çizimler ve metin yamalarıyla birlikte yazdırır (tamamen lazy QtPrintSupport)."""
+        if not self.engine.is_open or self.engine.page_count <= 0:
+            return False
+        try:
+            from PyQt5.QtPrintSupport import QPrintDialog, QPrinter
+        except Exception:
+            # Gömülü vendor_qt ortamında QtPrintSupport yoksa çizimleri işleyip CUPS (lp) ile yazdır
+            import shutil
+            import subprocess
+            import tempfile
+            tmp_pdf = os.path.join(tempfile.gettempdir(), "tahtapdf_print_tmp.pdf")
+            try:
+                self.engine.save_as(tmp_pdf, self.ink.burn)
+                if shutil.which("lp"):
+                    subprocess.Popen(["lp", tmp_pdf], stdin=subprocess.DEVNULL)
+                    self.toast.show_text("Belge sistem yazıcısına (CUPS) gönderildi", 2400)
+                    return True
+            except Exception as ex:  # noqa: BLE001
+                QMessageBox.warning(self, APP_NAME, "Yazdırma başlatılamadı:\n%s" % ex)
+                return False
+            self.toast.show_text("Sistemde yazıcı modülü (QtPrintSupport/CUPS) bulunamadı", 2600)
+            return False
+
+        printer = QPrinter(QPrinter.HighResolution)
+        printer.setDocName(os.path.basename(self.engine.file_path or "TahtaPDF"))
+        if PRINT_DIALOG_HOOK is not None:
+            if not PRINT_DIALOG_HOOK(printer, self):
+                return False
+        else:
+            dlg = QPrintDialog(printer, self)
+            dlg.setWindowTitle("Belgeyi Yazdır — %s" % APP_NAME)
+            if dlg.exec_() != dlg.Accepted:
+                return False
+
+        from PyQt5.QtGui import QPainter
+        from ui.canvas_view import paint_stroke, paint_text_patch
+
+        from_pg = max(1, printer.fromPage()) if printer.fromPage() > 0 else 1
+        to_pg = min(self.engine.page_count, printer.toPage()) if printer.toPage() > 0 else self.engine.page_count
+        if to_pg < from_pg:
+            from_pg, to_pg = 1, self.engine.page_count
+
+        painter = QPainter()
+        if not painter.begin(printer):
+            QMessageBox.warning(self, APP_NAME, "Yazıcıya çizim başlatılamadı.")
+            return False
+        try:
+            pr_rect = painter.viewport()
+            for idx, pg in enumerate(range(from_pg - 1, to_pg)):
+                if idx > 0:
+                    printer.newPage()
+                sz = self.engine.get_page_size(pg)
+                pw, ph = max(1.0, sz.width()), max(1.0, sz.height())
+                scale_fit = min(pr_rect.width() / pw, pr_rect.height() / ph)
+                draw_w, draw_h = pw * scale_fit, ph * scale_fit
+                ox = (pr_rect.width() - draw_w) / 2.0
+                oy = (pr_rect.height() - draw_h) / 2.0
+                render_scale = max(1.5, min(3.0, draw_w / pw))
+                pix = self.engine.get_page_pixmap(pg, render_scale, 1.0)
+                if pix is not None:
+                    painter.drawPixmap(QRectF(ox, oy, draw_w, draw_h), pix, QRectF(0, 0, pix.width(), pix.height()))
+                for ptch in self.ink.patches_on(pg):
+                    x0, y0, x1, y1 = ptch.bounds()
+                    sr = QRectF(ox + x0 * scale_fit, oy + y0 * scale_fit, (x1 - x0) * scale_fit, (y1 - y0) * scale_fit)
+                    paint_text_patch(painter, ptch, sr, scale_fit, show_hint=False)
+                for s in self.ink.strokes(pg):
+                    paint_stroke(painter, s, scale_fit, ox, oy)
+        finally:
+            painter.end()
+        self.toast.show_text("Yazdırma tamamlandı (%d sayfa)" % (to_pg - from_pg + 1), 2200)
         return True
 
     # ------------------------------------------------------------ sayfa düzenleme (Faz 3)
@@ -1471,6 +1885,9 @@ class MainWindow(QMainWindow):
 
     def closeEvent(self, e) -> None:  # noqa: N802
         if self._confirm_unsaved():
+            self._page_mem_timer.stop()
+            self.recent.flush()
+            self._clear_recovery(self.engine.file_path)
             self.engine.close()
             e.accept()
         else:

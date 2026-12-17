@@ -4,7 +4,7 @@
 """TahtaPDF çekirdek PDF ve çizim motoru paketi."""
 
 APP_NAME = "TahtaPDF"
-APP_VERSION = "1.3.2"
+APP_VERSION = "1.3.3"
 APP_AUTHOR = "Mahmut HAFIZOĞLU"
 APP_EMAIL = "hafizoglumhmt@gmail.com"
 APP_MAINTAINER = f"{APP_AUTHOR} <{APP_EMAIL}>"

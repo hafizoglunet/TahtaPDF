@@ -140,11 +140,119 @@ def install_crash_shield(win_getter: Optional[Callable[[], object]] = None) -> N
         threading.excepthook = _thread_excepthook
 
 
-from PyQt5.QtCore import Qt, QTimer  # noqa: E402
-from PyQt5.QtGui import QGuiApplication  # noqa: E402
-from PyQt5.QtWidgets import QApplication  # noqa: E402
+from PyQt5.QtCore import QPointF, QRectF, Qt, QTimer  # noqa: E402
+from PyQt5.QtGui import QColor, QFont, QGuiApplication, QLinearGradient, QPainter, QPainterPath, QPen  # noqa: E402
+from PyQt5.QtWidgets import QApplication, QWidget  # noqa: E402
 
 APP_USER_MODEL_ID = "net.hafizoglu.tahtapdf.1"
+
+
+class StartupSplash(QWidget):
+    """Pardus ETAP / GNOME açılışındaki siyah pencereyi önleyen hafif, çerçevesiz karşılama ekranı."""
+
+    def __init__(self, status_text: str = "TahtaPDF — Belge Açılıyor...", version: str = "") -> None:
+        super().__init__(None, Qt.SplashScreen | Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint)
+        self.setAttribute(Qt.WA_TranslucentBackground, False)
+        self.setFixedSize(440, 210)
+        self._status = status_text
+        if not version:
+            try:
+                from core import APP_VERSION
+                version = APP_VERSION
+            except Exception:
+                version = ""
+        self._version = version
+        self._center_on_screen()
+
+    def _center_on_screen(self) -> None:
+        scr = QGuiApplication.primaryScreen()
+        if scr is not None:
+            ag = scr.availableGeometry()
+            self.move(ag.x() + (ag.width() - self.width()) // 2, ag.y() + (ag.height() - self.height()) // 2)
+
+    def set_status(self, text: str) -> None:
+        self._status = text
+        self.repaint()
+
+    @property
+    def status_text(self) -> str:
+        return self._status
+
+    def paintEvent(self, e) -> None:  # noqa: N802
+        p = QPainter(self)
+        p.setRenderHint(QPainter.Antialiasing, True)
+        w, h = float(self.width()), float(self.height())
+
+        # Koyu arduvaz zemin + zümrüt/teal vurgu geçişi
+        bg = QLinearGradient(0.0, 0.0, w, h)
+        bg.setColorAt(0.0, QColor("#0F172A"))
+        bg.setColorAt(1.0, QColor("#0B2532"))
+        p.fillRect(self.rect(), bg)
+
+        # Dış çerçeve
+        p.setPen(QPen(QColor("#14B8A6"), 2.0))
+        p.setBrush(Qt.NoBrush)
+        p.drawRoundedRect(QRectF(2.0, 2.0, w - 4.0, h - 4.0), 14.0, 14.0)
+
+        # Sol zümrüt/teal vektör rozeti
+        badge_r = QRectF(30.0, 52.0, 74.0, 74.0)
+        grad = QLinearGradient(badge_r.topLeft(), badge_r.bottomRight())
+        grad.setColorAt(0.0, QColor("#10B981"))
+        grad.setColorAt(1.0, QColor("#0D9488"))
+        p.setPen(Qt.NoPen)
+        p.setBrush(grad)
+        p.drawRoundedRect(badge_r, 18.0, 18.0)
+
+        # Rozet içi stilize sayfa + kalem çizgisi
+        p.setPen(QPen(QColor("#FFFFFF"), 3.0, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
+        p.setBrush(Qt.NoBrush)
+        p.drawRoundedRect(QRectF(47.0, 66.0, 32.0, 44.0), 4.0, 4.0)
+        p.drawLine(QPointF(54.0, 79.0), QPointF(71.0, 79.0))
+        p.drawLine(QPointF(54.0, 89.0), QPointF(68.0, 89.0))
+        path = QPainterPath()
+        path.moveTo(64.0, 102.0)
+        path.lineTo(86.0, 80.0)
+        p.setPen(QPen(QColor("#A7F3D0"), 3.6, Qt.SolidLine, Qt.RoundCap))
+        p.drawPath(path)
+
+        # Başlık + sürüm rozeti + durum satırı
+        f_title = QFont("DejaVu Sans", 22)
+        f_title.setBold(True)
+        p.setFont(f_title)
+        p.setPen(QColor("#F8FAFC"))
+        p.drawText(QRectF(122.0, 48.0, w - 140.0, 40.0), Qt.AlignLeft | Qt.AlignVCenter, "TahtaPDF")
+
+        if self._version:
+            f_ver = QFont("DejaVu Sans", 10)
+            f_ver.setBold(True)
+            p.setFont(f_ver)
+            p.setPen(Qt.NoPen)
+            p.setBrush(QColor(20, 184, 166, 48))
+            ver_r = QRectF(122.0, 92.0, 68.0, 24.0)
+            p.drawRoundedRect(ver_r, 8.0, 8.0)
+            p.setPen(QColor("#5EEAD4"))
+            p.drawText(ver_r, Qt.AlignCenter, f"v{self._version}")
+
+        f_sub = QFont("DejaVu Sans", 11)
+        p.setFont(f_sub)
+        p.setPen(QColor("#CBD5E1"))
+        p.drawText(QRectF(30.0, 146.0, w - 60.0, 28.0), Qt.AlignLeft | Qt.AlignVCenter, self._status)
+
+        # Alt ince zümrüt ilerleme şeridi
+        p.setPen(Qt.NoPen)
+        p.setBrush(QColor("#1E293B"))
+        p.drawRoundedRect(QRectF(30.0, 180.0, w - 60.0, 6.0), 3.0, 3.0)
+        bar_g = QLinearGradient(30.0, 0.0, w - 30.0, 0.0)
+        bar_g.setColorAt(0.0, QColor("#10B981"))
+        bar_g.setColorAt(1.0, QColor("#14B8A6"))
+        p.setBrush(bar_g)
+        p.drawRoundedRect(QRectF(30.0, 180.0, (w - 60.0) * 0.68, 6.0), 3.0, 3.0)
+        p.end()
+
+
+def create_startup_splash(status_text: str = "TahtaPDF — Belge Açılıyor...") -> StartupSplash:
+    """Testler ve başlatıcı için hafif karşılama ekranı oluşturur."""
+    return StartupSplash(status_text=status_text)
 
 
 def bring_to_front(win) -> None:
@@ -194,6 +302,17 @@ def main() -> int:
     app.setOrganizationDomain("hafizoglu.net")
     QGuiApplication.setDesktopFileName("tahtapdf")
 
+    cli_file = os.path.abspath(sys.argv[1]) if (len(sys.argv) > 1 and os.path.isfile(sys.argv[1])) else ""
+    splash_msg = (
+        f"TahtaPDF — Belge Açılıyor: {os.path.basename(cli_file)}"
+        if cli_file
+        else "TahtaPDF — Belge Açılıyor..."
+    )
+    splash = create_startup_splash(splash_msg)
+    splash.show()
+    splash.repaint()
+    app.processEvents()
+
     from core import APP_VERSION
     from ui.icons import app_icon
     from ui.theme import APP_STYLESHEET
@@ -204,8 +323,19 @@ def main() -> int:
     app.setStyleSheet(APP_STYLESHEET)
     win = MainWindow()
     win_ref["win"] = win
+
+    # Komut satırından belge geldiyse ana pencereyi göstermeden önce yükle ve ilk sayfayı hazırla (siyah ekran yok)
+    if cli_file:
+        splash.set_status(f"Belge hazırlanıyor: {os.path.basename(cli_file)}")
+        app.processEvents()
+        win.open_file(cli_file)
+        app.processEvents()
+
     win.show()
     win.showMaximized()
+    app.processEvents()
+    splash.close()
+    splash.deleteLater()
 
     def _report_startup_ms() -> None:
         elapsed_ms = (time.perf_counter() - _STARTUP_T0) * 1000.0
@@ -219,9 +349,6 @@ def main() -> int:
     bring_to_front(win)
     QTimer.singleShot(300, lambda: bring_to_front(win))
 
-    if len(sys.argv) > 1 and os.path.isfile(sys.argv[1]):
-        path = os.path.abspath(sys.argv[1])
-        QTimer.singleShot(0, lambda: win.open_file(path))
     if sys.platform.startswith("linux"):
         QTimer.singleShot(200, win.maybe_show_first_run_setup)
 

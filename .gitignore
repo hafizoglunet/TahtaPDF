@@ -25,10 +25,14 @@ tessdata/
 dist/
 build/
 
-# --- Yerel ve kişisel dosyalar ---
+# --- Yerel ve kişisel / Windows dosyaları ---
 logs/
 *.log
+tahtapdf_error.log
 *.lnk
+*.bat
+*.cmd
+*.ps1
 *.tahtapdf.tmp
 *_Cozumlu.pdf
 .agent/

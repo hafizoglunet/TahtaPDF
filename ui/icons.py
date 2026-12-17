@@ -547,6 +547,61 @@ ICON_DRAWERS: Dict[str, DrawerFn] = {
 }
 
 
+def _d_redo(p: QPainter, col: QColor, _acc: Optional[QColor]) -> None:
+    p.setPen(_pen(col, 2.2))
+    p.setBrush(Qt.NoBrush)
+    path = QPainterPath()
+    path.moveTo(19.0, 9.0)
+    path.lineTo(10.5, 9.0)
+    path.cubicTo(5.0, 9.0, 5.0, 18.5, 11.0, 18.5)
+    path.lineTo(16.0, 18.5)
+    p.drawPath(path)
+    p.drawPolyline(_poly([(14.5, 4.8), (19.2, 9.0), (14.5, 13.2)]))
+
+
+def _d_star(p: QPainter, col: QColor, acc: Optional[QColor]) -> None:
+    pts = []
+    for i in range(10):
+        ang = math.radians(-90 + i * 36)
+        r = 8.8 if i % 2 == 0 else 4.0
+        pts.append((12.0 + r * math.cos(ang), 12.2 + r * math.sin(ang)))
+    p.setPen(_pen(col, 1.9))
+    p.setBrush(acc if acc is not None else Qt.NoBrush)
+    p.drawPolygon(_poly(pts))
+
+
+def _d_star_filled(p: QPainter, col: QColor, _acc: Optional[QColor]) -> None:
+    _d_star(p, col, QColor("#FACC15"))
+
+
+def _d_whiteboard(p: QPainter, col: QColor, _acc: Optional[QColor]) -> None:
+    p.setPen(_pen(col, 2.0))
+    p.setBrush(Qt.NoBrush)
+    p.drawRoundedRect(QRectF(3.0, 4.5, 18.0, 12.5), 2.0, 2.0)
+    p.drawLine(QPointF(8.0, 17.0), QPointF(6.0, 20.5))
+    p.drawLine(QPointF(16.0, 17.0), QPointF(18.0, 20.5))
+    p.drawLine(QPointF(7.0, 12.5), QPointF(12.5, 9.0))
+    p.drawLine(QPointF(12.5, 9.0), QPointF(16.5, 12.0))
+
+
+def _d_spotlight(p: QPainter, col: QColor, acc: Optional[QColor]) -> None:
+    p.setPen(_pen(col, 2.0))
+    p.setBrush(Qt.NoBrush)
+    p.drawEllipse(QRectF(4.0, 4.0, 16.0, 16.0))
+    p.setPen(Qt.NoPen)
+    p.setBrush(acc if acc is not None else QColor("#38BDF8"))
+    p.drawEllipse(QPointF(12.0, 12.0), 4.0, 4.0)
+
+
+ICON_DRAWERS.update({
+    "redo": _d_redo,
+    "star": _d_star,
+    "star_filled": _d_star_filled,
+    "spotlight": _d_spotlight,
+    "whiteboard": _d_whiteboard,
+})
+
+
 def _resolve_dpr(dpr: Optional[float] = None) -> float:
     """Testten verilen dpr varsa onu, yoksa aktif QGuiApplication.devicePixelRatio() değerini döndürür."""
     if dpr is not None and dpr > 0:

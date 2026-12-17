@@ -449,20 +449,20 @@ class PdfEngine(QObject):
         return size
 
     def set_active_page(self, page_index: int) -> int:
-        """Aktif sayfayı günceller, pencere dışı sayfaları siler ve komşuları planlar."""
+        """Aktif sayfayı günceller ve 4 sayfalık kayan pencere dışını temizler."""
         if not self.is_open:
             return 0
         clamped = max(0, min(self._page_count - 1, int(page_index)))
         if clamped != self._active_page:
             self._last_step_dir = 1 if clamped > self._active_page else -1
             self._active_page = clamped
+        self.cancel_prefetch()
         self._cache.set_window_override(None)
         self._cache.enforce_window(self._active_page, self._page_count)
-        self.schedule_neighbor_prefetch()
         return self._active_page
 
     def set_viewport_pages(self, visible_pages: List[int], active_page: int) -> int:
-        """Kesintisiz dikey akışta görünür sayfaları ve alt/üst 1'er komşuyu 4 sayfalık pencerede tutar."""
+        """Kesintisiz dikey akışta görünür sayfaları ve N+1 / komşu sayfaları 4 sayfalık pencerede tutar."""
         if not self.is_open:
             return 0
         clamped = max(0, min(self._page_count - 1, int(active_page)))
@@ -482,15 +482,15 @@ class PdfEngine(QObject):
         if self._last_step_dir >= 0:
             neighbors = [below, below + 1, above, above - 1]
         else:
-            neighbors = [above, above - 1, below, below + 1]
+            # Geri giderken de ileri sayfa (N+1) ön-hazırlamasına yer bırak
+            neighbors = [below, above, below + 1, above - 1] if len(ordered) <= 2 else [above, below]
         for nb in neighbors:
             if 0 <= nb < self._page_count and nb not in ordered and len(ordered) < SlidingWindowCache.MAX_PAGES:
                 ordered.append(nb)
         window_set = set(ordered[:SlidingWindowCache.MAX_PAGES])
+        self.cancel_prefetch()
         self._cache.set_window_override(window_set)
         self._cache.enforce_window(self._active_page, self._page_count)
-        prefetch = [p for p in ordered[:SlidingWindowCache.MAX_PAGES] if p not in dedup_vis]
-        self._schedule_explicit_prefetch(prefetch)
         return self._active_page
 
     def _schedule_explicit_prefetch(self, candidates: List[int]) -> None:
@@ -547,15 +547,11 @@ class PdfEngine(QObject):
         self._cache.enforce_window(self._active_page, self._page_count)
         cached = self._cache.get(page_index, scale_key)
         if cached is not None:
-            if scale_changed and self._cache._window_override is None:
-                self.schedule_neighbor_prefetch()
             return cached
 
         pixmap = self._render_page_internal(page_index, raw_scale, dpr)
         if pixmap is not None:
             self._cache.put(page_index, scale_key, pixmap, self._active_page, self._page_count)
-            if self._cache._window_override is None:
-                self.schedule_neighbor_prefetch()
         return pixmap
 
     def get_fallback_pixmap(self, page_index: int) -> Optional[QPixmap]:
@@ -627,10 +623,10 @@ class PdfEngine(QObject):
         except Exception:
             return None
 
-    def schedule_neighbor_prefetch(self) -> None:
+    def schedule_neighbor_prefetch(self, delay_ms: int = 350) -> None:
         """
-        Komşu sayfaları ([aktif + yön, aktif - yön]) arayüzü dondurmadan
-        QTimer.singleShot(25, ...) ile sırayla önbelleğe hazırlar.
+        Komşu sayfaları ([aktif + 1, aktif - 1]) kullanıcı hareketsiz kalınca
+        QTimer.singleShot(delay_ms, ...) ile sırayla önbelleğe hazırlar.
         """
         if not self.is_open:
             return
@@ -638,17 +634,55 @@ class PdfEngine(QObject):
         self._prefetch_generation += 1
         current_gen = self._prefetch_generation
 
-        primary = self._active_page + self._last_step_dir
-        secondary = self._active_page - self._last_step_dir
+        nxt = self._active_page + 1
+        prv = self._active_page - 1
         candidates = []  # type: List[int]
-        for idx in (primary, secondary):
+        for idx in (nxt, prv) if self._last_step_dir >= 0 else (prv, nxt):
             if 0 <= idx < self._page_count and idx != self._active_page:
                 if idx not in candidates:
                     candidates.append(idx)
 
         self._prefetch_queue = candidates
         if self._prefetch_queue:
-            QTimer.singleShot(25, lambda gen=current_gen: self._run_prefetch_step(gen))
+            QTimer.singleShot(max(0, int(delay_ms)), lambda gen=current_gen: self._run_prefetch_step(gen))
+
+    def cancel_prefetch(self) -> None:
+        """Bekleyen ön-hazırlama kuyruğunu sıfırlar (hızlı sayfa çevirme veya çizimde)."""
+        self._prefetch_generation += 1
+        self._prefetch_queue = []
+
+    def is_page_cached(self, page_index: int, base_scale: float, dpr: float = 1.0) -> bool:
+        """Verilen sayfanın istenen yakınlaştırma oranıyla önbellekte hazır olup olmadığını döndürür."""
+        if not self.is_open or not (0 <= page_index < self._page_count):
+            return False
+        page_size = self.get_page_size(page_index)
+        raw_scale = self._compute_safe_render_scale(page_size, max(0.15, float(base_scale)), max(1.0, float(dpr)))
+        scale_key = self._scale_to_key(raw_scale)
+        return self._cache.get(page_index, scale_key) is not None
+
+    def prerender_page(self, page_index: int, base_scale: float, dpr: float = 1.0) -> bool:
+        """
+        Belirtilen komşu sayfayı 4 sayfalık SlidingWindowCache sınırını aşmadan
+        istenen yakınlaştırma oranıyla sessizce ön-hazırlar.
+        """
+        if not self.is_open or not (0 <= page_index < self._page_count):
+            return False
+        dpr = max(1.0, float(dpr))
+        base_scale = max(0.15, float(base_scale))
+        allowed = self._cache.allowed_indices(self._active_page, self._page_count)
+        if page_index not in allowed:
+            return False
+        page_size = self.get_page_size(page_index)
+        raw_scale = self._compute_safe_render_scale(page_size, base_scale, dpr)
+        scale_key = self._scale_to_key(raw_scale)
+        if self._cache.get(page_index, scale_key) is not None:
+            return False
+        pix = self._render_page_internal(page_index, raw_scale, dpr)
+        if pix is None:
+            return False
+        self._cache.put(page_index, scale_key, pix, self._active_page, self._page_count)
+        self.neighbor_cached.emit(page_index)
+        return True
 
     def _run_prefetch_step(self, generation: int) -> None:
         if generation != self._prefetch_generation or not self.is_open:

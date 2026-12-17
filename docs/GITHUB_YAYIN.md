@@ -1,6 +1,6 @@
 # GitHub'da Yayımlama Adımları
 
-Bu belge TahtaPDF v1.3.2'ı GitHub'da herkese açık bir depo olarak yayımlamak için gereken adımları sıralar. Gömülü ikili bileşenler (`vendor*/`, `tessdata/`) ve `dist/` klasörü `.gitignore` ile depo dışında tutulur; `.deb` paketi **Releases** bölümüne ek dosya olarak yüklenir.
+Bu belge TahtaPDF v1.3.3'ı GitHub'da herkese açık bir depo olarak yayımlamak için gereken adımları sıralar. Gömülü ikili bileşenler (`vendor*/`, `tessdata/`) ve `dist/` klasörü `.gitignore` ile depo dışında tutulur; `.deb` paketi **Releases** bölümüne ek dosya olarak yüklenir.
 
 ## 1. Depoyu Oluşturun
 
@@ -24,17 +24,17 @@ git config user.email "hafizoglumhmt@gmail.com"
 git init -b main
 git add .
 git status                      # vendor*, tessdata, dist, logs, .lnk, SURUM_HARITASI.md listede OLMAMALI
-git commit -m "TahtaPDF v1.3.2"
+git commit -m "TahtaPDF v1.3.3"
 git remote add origin https://github.com/hafizoglunet/TahtaPDF.git
 git push -u origin main
-git tag -a v1.3.2 -m "TahtaPDF v1.3.2"
-git push origin v1.3.2
+git tag -a v1.3.3 -m "TahtaPDF v1.3.3"
+git push origin v1.3.3
 ```
 
 ### Seçenek B — Tarayıcıdan yükleme
 
-1. `dist/yayin/tahtapdf-1.3.2-kaynak.zip` dosyasını açın.
-2. İçindeki `tahtapdf-1.3.2/` klasörünün **içeriğini** GitHub'da **Add file → Upload files** ile sürükleyip bırakın ve kaydedin. (Bu arşiv `.gitignore` kurallarına göre hazırlanmıştır.)
+1. `dist/yayin/tahtapdf-1.3.3-kaynak.zip` dosyasını açın.
+2. İçindeki `tahtapdf-1.3.3/` klasörünün **içeriğini** GitHub'da **Add file → Upload files** ile sürükleyip bırakın ve kaydedin. (Bu arşiv `.gitignore` kurallarına göre hazırlanmıştır.)
 
 ## 3. Depo Adresi Durumu
 
@@ -42,12 +42,12 @@ git push origin v1.3.2
 
 ## 4. Sürüm (Release) Oluşturun
 
-1. Depoda **Releases → Draft a new release** seçin, etiket olarak `v1.3.2` seçin.
-2. Başlık: `TahtaPDF v1.3.2`
-3. Açıklamaya `CHANGELOG.md` içindeki 1.3.2 bölümünü yapıştırın.
+1. Depoda **Releases → Draft a new release** seçin, etiket olarak `v1.3.3` seçin.
+2. Başlık: `TahtaPDF v1.3.3`
+3. Açıklamaya `CHANGELOG.md` içindeki 1.3.3 bölümünü yapıştırın.
 4. `dist/yayin/` klasöründeki şu dosyaları ekleyin:
-   - `tahtapdf_1.3.2_amd64.deb`
-   - `tahtapdf-1.3.2-kaynak.tar.gz`
+   - `tahtapdf_1.3.3_amd64.deb`
+   - `tahtapdf-1.3.3-kaynak.tar.gz`
    - `SHA256SUMS.txt`
    - `THIRD_PARTY_NOTICES.md`
 5. **Publish release** ile yayımlayın.

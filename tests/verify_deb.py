@@ -119,8 +119,10 @@ assert "./opt/tahtapdf/ui/pen_popup.py" in names and "./opt/tahtapdf/core/ink_st
 for mod in ("core/recent_and_usb.py", "core/updater.py", "core/ocr_patch_engine.py",
             "core/system_integration.py", "core/qr_link_helper.py", "core/format_loader.py",
             "ui/curtain.py", "ui/curtain_overlay.py",
-            "ui/focus_bar.py", "ui/quick_popups.py", "ui/ocr_dialogs.py"):
+            "ui/focus_bar.py", "ui/quick_popups.py", "ui/ocr_dialogs.py",
+            "ui/spotlight_overlay.py", "ui/whiteboard_overlay.py"):
     assert "./opt/tahtapdf/" + mod in names, mod
+assert "./opt/tahtapdf/ui/geometry_tools.py" not in names, "Kaldirilan modul pakette kalmamali!"
 # Lisans ve üçüncü taraf bildirimleri (AGPL-3.0-or-later + gömülü bileşenler)
 for req_lic in ("./opt/tahtapdf/LICENSE", "./opt/tahtapdf/THIRD_PARTY_NOTICES.md",
                 "./usr/share/doc/tahtapdf/copyright", "./usr/share/doc/tahtapdf/THIRD_PARTY_NOTICES.md",

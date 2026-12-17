@@ -153,6 +153,7 @@ def paint_text_patch(p: QPainter, patch: TextPatch, screen_rect: QRectF, scale: 
 class CanvasView(QWidget):
     LASER_HOLD_MS = 1200      # parmak kalktıktan sonra iz bu kadar kalır
     LASER_FADE_MS = 300       # sonra bu sürede solar
+    PRERENDER_IDLE_MS = 350   # sayfada 350 ms hareketsiz kalınca N+1 ön-hazırlama
     PAGE_GAP = PAGE_GAP
     SPREAD_GAP = SPREAD_GAP
 
@@ -178,6 +179,8 @@ class CanvasView(QWidget):
 
         self.eraser_px = ERASER_PX
         self.warm_paper = False            # Sıcak Kağıt (sepya) katmanı: yeniden render yok
+        self.dark_paper = False            # Koyu Kağıt (ters renk) göz koruma katmanı: yeniden render yok
+        self.edge_tap_nav = False          # Yalnızca Sunum Modu + Kaydır aracında sağ/sol kenar dokunuşuyla sayfa çevirme
         self.view_mode = "continuous"      # continuous (varsayılan dikey akış) | single (slayt)
         self.two_page = False              # True -> 2 Sayfa Yan Yana (Çift Sayfa / Kitap Görünümü)
         self.cover_page = False            # True -> 1. sayfa tek kapak (1 | 2-3, 4-5), False -> doğrudan (1-2, 3-4)
@@ -247,6 +250,10 @@ class CanvasView(QWidget):
         self._settle.setSingleShot(True)
         self._settle.setInterval(75)
         self._settle.timeout.connect(self._refresh)
+        self._prerender_timer = QTimer(self)
+        self._prerender_timer.setSingleShot(True)
+        self._prerender_timer.setInterval(self.PRERENDER_IDLE_MS)
+        self._prerender_timer.timeout.connect(self._on_prerender_idle)
         self._last_dpr = 1.0
         if hasattr(self.engine, "page_rects_refined"):
             self.engine.page_rects_refined.connect(self._on_page_rects_refined)
@@ -625,6 +632,7 @@ class CanvasView(QWidget):
         self._update_active_from_scroll()
         self.engine.set_viewport_pages(self.visible_pages, self.page)
         self.update()
+        self._reset_prerender_timer(start=False)
         self._settle.start()
 
     def _dirty(self, r: QRectF, m: float = 4.0) -> None:
@@ -876,6 +884,36 @@ class CanvasView(QWidget):
             self.engine.get_page_pixmap(self.page, self.scale, self._dpr())
             self._update_detail()
         self.update()
+        self._reset_prerender_timer(start=True)
+
+    def _reset_prerender_timer(self, start: bool = True) -> None:
+        self._prerender_timer.stop()
+        self.engine.cancel_prefetch()
+        if start and self.engine.is_open and self._g is None and not self._pinching and self.focus_rect is None:
+            self._prerender_timer.start()
+
+    def _on_prerender_idle(self) -> None:
+        """Sayfada 350 ms hareketsiz kalınca N+1 sayfasını 4 sayfalık önbellek sınırını aşmadan ön-hazırlar."""
+        if not self.engine.is_open or self._g is not None or self._pinching or self.focus_rect is not None:
+            return
+        n = self.engine.page_count
+        if n <= 1:
+            return
+        dpr = self._dpr()
+        candidates: list[int] = []
+        if self.two_page:
+            sp = self.spread_pages_for(self.page)
+            nxt_start = (sp[-1] + 1) if sp else (self.page + 1)
+            if nxt_start < n:
+                candidates.extend(self.spread_pages_for(nxt_start))
+        else:
+            nxt = self.page + 1
+            if nxt < n:
+                candidates.append(nxt)
+        for pg in candidates:
+            if not self.engine.is_open or self._g is not None or self._pinching:
+                return
+            self.engine.prerender_page(pg, self.scale, dpr)
 
     def _update_detail(self) -> None:
         """Önbellek RAM sınırı yüzünden bulanıksa yalnızca görünen bölgeyi clip ile keskin render eder."""
@@ -952,7 +990,7 @@ class CanvasView(QWidget):
         self._refresh()
         self.focusChanged.emit(False)
 
-    # ------------------------------------------------------------ geri al
+    # ------------------------------------------------------------ geri al / ileri al / bölge kırpma
     def undo(self) -> bool:
         pg = self.ink.undo()
         if pg is None:
@@ -962,6 +1000,40 @@ class CanvasView(QWidget):
         self.update()
         self.inkChanged.emit()
         return True
+
+    def redo(self) -> bool:
+        pg = self.ink.redo()
+        if pg is None:
+            return False
+        if pg != self.page and pg not in self.visible_pages:
+            self.go_to(pg)
+        self.update()
+        self.inkChanged.emit()
+        return True
+
+    def render_region_image(self, page_idx: int, pdf_rect: QRectF, dpi: int = 200):
+        """Seçili PDF bölgesini üzerindeki metin yamaları ve çizimlerle birlikte keskin QImage olarak üretir."""
+        from PyQt5.QtGui import QImage
+        r = pdf_rect.normalized()
+        if not self.engine.is_open or r.width() < 2.0 or r.height() < 2.0:
+            return QImage()
+        scale = max(1.0, float(dpi) / 72.0)
+        pix = self.engine.render_clip_pixmap(page_idx, r, scale, 1.0)
+        if pix is None or pix.isNull():
+            return QImage()
+        img = pix.toImage().convertToFormat(QImage.Format_ARGB32_Premultiplied)
+        p = QPainter(img)
+        p.setRenderHints(QPainter.Antialiasing | QPainter.SmoothPixmapTransform)
+        ox = -r.left() * scale
+        oy = -r.top() * scale
+        for ptch in self.ink.patches_on(page_idx):
+            x0, y0, x1, y1 = ptch.bounds()
+            sr = QRectF(ox + x0 * scale, oy + y0 * scale, (x1 - x0) * scale, (y1 - y0) * scale)
+            paint_text_patch(p, ptch, sr, scale, show_hint=False)
+        for s in self.ink.strokes(page_idx):
+            paint_stroke(p, s, scale, ox, oy)
+        p.end()
+        return img
 
     # ------------------------------------------------------------ boyama
     def paintEvent(self, e) -> None:  # noqa: N802
@@ -1019,7 +1091,12 @@ class CanvasView(QWidget):
                 p.drawPixmap(QRectF(tl.x(), tl.y(), pr.width() * self.scale, pr.height() * self.scale),
                              dpix, QRectF(0, 0, dpix.width(), dpix.height()))
 
-            if self.warm_paper:   # Multiply ile hafif krem katman: PDF yeniden render edilmez (0 MB ek RAM)
+            if self.dark_paper:   # Difference ile göz dostu koyu kağıt (ters renk): yeniden render yok (0 MB ek RAM)
+                p.save()
+                p.setCompositionMode(QPainter.CompositionMode_Difference)
+                p.fillRect(r.intersected(ev_rect), QColor(236, 240, 246))
+                p.restore()
+            elif self.warm_paper:   # Multiply ile hafif krem katman: PDF yeniden render edilmez (0 MB ek RAM)
                 p.save()
                 p.setCompositionMode(QPainter.CompositionMode_Multiply)
                 p.fillRect(r.intersected(ev_rect), QColor(246, 233, 205, 55))
@@ -1161,6 +1238,7 @@ class CanvasView(QWidget):
             self.off_y += dy
             self._clamp()
             self.update()
+            self._reset_prerender_timer(start=False)
             self._settle.start()
 
     # ------------------------------------------------------------ giriş: dokunmatik
@@ -1184,6 +1262,7 @@ class CanvasView(QWidget):
             if not self._pinching:
                 self._cancel_gesture()
                 self._stop_inertia()
+                self._reset_prerender_timer(start=False)
                 self._pinching = True
                 apg, apt = self.screen_to_page(c)
                 self._pinch = (d, self.scale, apg, apt.x(), apt.y())
@@ -1244,6 +1323,7 @@ class CanvasView(QWidget):
         self.fit_mode = "custom"
         self._detail = None
         self.update()
+        self._reset_prerender_timer(start=False)
         self._settle.start()
         self.fitChanged.emit("custom")
 
@@ -1325,6 +1405,7 @@ class CanvasView(QWidget):
         self.update()
 
     def _press(self, p: QPointF) -> None:
+        self._reset_prerender_timer(start=False)
         self._stop_inertia()
         self.touched.emit()
         if not self.engine.is_open:
@@ -1367,6 +1448,8 @@ class CanvasView(QWidget):
             self._rb = QRectF(p, p)
 
     def _move(self, p: QPointF) -> None:
+        if self._prerender_timer.isActive():
+            self._prerender_timer.stop()
         g = self._g
         if g == "pan":
             dist = math.hypot(p.x() - self._p0.x(), p.y() - self._p0.y())
@@ -1435,6 +1518,7 @@ class CanvasView(QWidget):
 
     def _release(self, p: QPointF) -> None:
         g, self._g = self._g, None
+        self._reset_prerender_timer(start=True)
         if g == "laser":
             self._laser_end()
             return
@@ -1483,14 +1567,29 @@ class CanvasView(QWidget):
             end_dist = math.hypot(p.x() - self._p0.x(), p.y() - self._p0.y())
             max_dist = max(self._pan_max_dist, end_dist)
             elapsed = time.perf_counter() - self._pan_t0
-            if max_dist < 10.0 and elapsed < 0.45:
-                pg_tap, pt_tap = self.screen_to_page(p)
-                if self._page_rect(pg_tap).adjusted(-4.0, -4.0, 4.0, 4.0).contains(pt_tap):
-                    if self.two_page and self.focus_rect is None and pg_tap != self.page and pg_tap in self.visible_pages:
-                        self.page = pg_tap
-                        self.pageChanged.emit(pg_tap)
-                        self.update()
-                    self.tapAtPagePoint.emit(pg_tap, pt_tap)
+            if max_dist < 12.0 and elapsed < 0.45:
+                if (
+                    self.edge_tap_nav
+                    and self.tool == "pan"
+                    and self.focus_rect is None
+                    and self.pending_selection is None
+                    and self.width() > 0
+                ):
+                    edge_w = min(self.width() * 0.20, max(80.0, self.width() * 0.08))
+                    if p.x() <= edge_w:
+                        self.prev_page()
+                        return
+                    if p.x() >= self.width() - edge_w:
+                        self.next_page()
+                        return
+                if max_dist < 10.0:
+                    pg_tap, pt_tap = self.screen_to_page(p)
+                    if self._page_rect(pg_tap).adjusted(-4.0, -4.0, 4.0, 4.0).contains(pt_tap):
+                        if self.two_page and self.focus_rect is None and pg_tap != self.page and pg_tap in self.visible_pages:
+                            self.page = pg_tap
+                            self.pageChanged.emit(pg_tap)
+                            self.update()
+                        self.tapAtPagePoint.emit(pg_tap, pt_tap)
                 if self.focus_rect is None:
                     self._settle.start()
                 return
@@ -1608,6 +1707,7 @@ class CanvasView(QWidget):
             self._clamp()
         self._detail = None
         self.update()
+        self._reset_prerender_timer(start=False)
         self._settle.start()
 
 

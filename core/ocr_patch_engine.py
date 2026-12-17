@@ -21,9 +21,21 @@ import sys
 import tempfile
 from typing import Callable, Dict, Optional, Tuple
 
-import fitz
 from PyQt5.QtCore import QBuffer, QByteArray, QIODevice, QRectF, Qt
 from PyQt5.QtGui import QColor, QImage, QPainter
+
+
+class _LazyFitz:
+    _mod = None
+
+    def __getattr__(self, name: str):
+        if _LazyFitz._mod is None:
+            import fitz as _f
+            _LazyFitz._mod = _f
+        return getattr(_LazyFitz._mod, name)
+
+
+fitz = _LazyFitz()
 
 
 ROOT_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))

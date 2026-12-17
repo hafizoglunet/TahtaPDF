@@ -30,7 +30,6 @@ from PyQt5.QtWidgets import (
 )
 
 from core.ink_store import TextPatch, build_patch_qtextdocument, resolve_patch_font_size
-from core.ocr_patch_engine import get_tesseract_status
 from ui.pen_popup import TouchColorDialog
 
 SAFE_EDGE = 20
@@ -70,6 +69,8 @@ class SelectionActionBar(QFrame):
     zoomClicked = pyqtSignal()
     captureClicked = pyqtSignal()
     patchClicked = pyqtSignal()
+    copyImgClicked = pyqtSignal()
+    savePngClicked = pyqtSignal()
     linkClicked = pyqtSignal()
     cancelClicked = pyqtSignal()
 
@@ -98,9 +99,21 @@ class SelectionActionBar(QFrame):
         self.link_btn.hide()
         self.capture_btn = self._mk("📋 Metni Al", "act", self.captureClicked)
         self.patch_btn = self._mk("✏️ Metni Düzenle", "act", self.patchClicked)
+        self.copy_img_btn = self._mk("🖼️ Panoya", "act", self.copyImgClicked)
+        self.copy_img_btn.setToolTip("Seçili alanı görsel olarak panoya kopyala")
+        self.save_png_btn = self._mk("💾 PNG", "act", self.savePngClicked)
+        self.save_png_btn.setToolTip("Seçili alanı PNG görseli olarak kaydet")
         self.cancel_btn = self._mk("✖", "close", self.cancelClicked)
 
-        for b in (self.zoom_btn, self.link_btn, self.capture_btn, self.patch_btn, self.cancel_btn):
+        for b in (
+            self.zoom_btn,
+            self.link_btn,
+            self.capture_btn,
+            self.patch_btn,
+            self.copy_img_btn,
+            self.save_png_btn,
+            self.cancel_btn,
+        ):
             lay.addWidget(b)
 
         self.adjustSize()
@@ -229,6 +242,7 @@ class TextCaptureDialog(QDialog):
         top.addWidget(self.font_plus_btn)
         root.addLayout(top)
 
+        from core.ocr_patch_engine import get_tesseract_status
         tess_info = get_tesseract_status()
         self.guide_lbl = QLabel(self)
         self.guide_lbl.setWordWrap(True)

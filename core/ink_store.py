@@ -18,10 +18,16 @@ TextPatch v1.3 zengin stil desteği:
 """
 from __future__ import annotations
 
+import base64
+import hashlib
 import html
+import json
 import math
 import os
 import re
+import tempfile
+import threading
+import time
 from dataclasses import dataclass, field
 from typing import Optional, Union
 
@@ -467,6 +473,7 @@ class InkStore:
         self.pages: dict[int, list[Stroke]] = {}
         self.patches: dict[int, list[TextPatch]] = {}
         self._undo: list[tuple] = []
+        self._redo: list[tuple] = []
 
     def strokes(self, page: int) -> list[Stroke]:
         return self.pages.get(page, [])
@@ -480,13 +487,18 @@ class InkStore:
     def can_undo(self) -> bool:
         return bool(self._undo)
 
+    def can_redo(self) -> bool:
+        return bool(self._redo)
+
     def clear(self) -> None:
         self.pages.clear()
         self.patches.clear()
         self._undo.clear()
+        self._redo.clear()
 
     def _push(self, action: tuple) -> None:
         self._undo.append(action)
+        self._redo.clear()
         if len(self._undo) > self.UNDO_LIMIT:
             del self._undo[0]
 
@@ -592,7 +604,8 @@ class InkStore:
     def undo(self) -> Optional[int]:
         if not self._undo:
             return None
-        kind, page, data = self._undo.pop()
+        action = self._undo.pop()
+        kind, page, data = action
         if kind == "add":
             lst = self.pages.setdefault(page, [])
             if data in lst:
@@ -627,6 +640,58 @@ class InkStore:
                     plst.insert(min(idx, len(plst)), item)
                 else:
                     lst.insert(min(idx, len(lst)), item)
+        self._redo.append(action)
+        if len(self._redo) > self.UNDO_LIMIT:
+            del self._redo[0]
+        return page
+
+    def redo(self) -> Optional[int]:
+        if not self._redo:
+            return None
+        action = self._redo.pop()
+        kind, page, data = action
+        if kind == "add":
+            self.pages.setdefault(page, []).append(data)
+        elif kind == "add_patch":
+            self.patches.setdefault(page, []).append(data)
+        elif kind == "upd_patch":
+            old_p, new_p = data
+            plst = self.patches.setdefault(page, [])
+            if old_p in plst:
+                plst[plst.index(old_p)] = new_p
+        elif kind == "del_patch":
+            _idx, old_p = data
+            plst = self.patches.setdefault(page, [])
+            if old_p in plst:
+                plst.remove(old_p)
+        elif kind == "clear":
+            lst = self.pages.setdefault(page, [])
+            plst = self.patches.setdefault(page, [])
+            if isinstance(data, tuple) and len(data) == 2:
+                rem_strokes, rem_patches = data
+                for s in rem_strokes:
+                    if s in lst:
+                        lst.remove(s)
+                for pt in rem_patches:
+                    if pt in plst:
+                        plst.remove(pt)
+            else:
+                for s in data:
+                    if s in lst:
+                        lst.remove(s)
+        else:
+            lst = self.pages.setdefault(page, [])
+            plst = self.patches.setdefault(page, [])
+            for _idx, item in data:
+                if isinstance(item, TextPatch):
+                    if item in plst:
+                        plst.remove(item)
+                else:
+                    if item in lst:
+                        lst.remove(item)
+        self._undo.append(action)
+        if len(self._undo) > self.UNDO_LIMIT:
+            del self._undo[0]
         return page
 
     def _remap_pages(self, fn) -> None:
@@ -650,6 +715,13 @@ class InkStore:
             if q is not None:
                 undo.append((act[0], q, act[2]))
         self._undo = undo
+
+        redo = []
+        for act in self._redo:
+            q = fn(act[1])
+            if q is not None:
+                redo.append((act[0], q, act[2]))
+        self._redo = redo
 
     def on_pages_deleted(self, deleted_indices: set[int]) -> None:
         dels = set(deleted_indices)
@@ -681,6 +753,7 @@ class InkStore:
         self.pages = {m(p): v for p, v in self.pages.items()}
         self.patches = {m(p): v for p, v in self.patches.items()}
         self._undo.clear()
+        self._redo.clear()
 
     def on_rotate(self, page: int, delta: int, w: float, h: float) -> None:
         delta %= 360
@@ -718,8 +791,139 @@ class InkStore:
                     ptch._bg_qimg = None
 
         self._undo.clear()
+        self._redo.clear()
 
     on_page_rotated = on_rotate
+
+    # ---- Sıfır-kasma ani kapanma / elektrik kesintisi kurtarma serileştirme
+    def export_recovery_snapshot(self, source_path: str) -> Optional[dict]:
+        """Ana GUI thread'inde çizim ve metin yamalarının hafif JSON uyumlu kopyasını üretir."""
+        if not self.has_ink() or not source_path:
+            return None
+        pages_out: dict[str, list[dict]] = {}
+        for pg, strokes in self.pages.items():
+            if not strokes:
+                continue
+            arr = []
+            for s in strokes:
+                rec = {
+                    "k": s.kind,
+                    "c": s.color,
+                    "w": round(float(s.width), 2),
+                    "a": round(float(s.alpha), 3),
+                    "t": s.pen_type,
+                    "p": [[round(float(x), 2), round(float(y), 2)] for x, y in s.pts],
+                }
+                if s.widths:
+                    rec["ws"] = [round(float(vw), 2) for vw in s.widths]
+                arr.append(rec)
+            if arr:
+                pages_out[str(int(pg))] = arr
+
+        patches_out: dict[str, list[dict]] = {}
+        for pg, plist in self.patches.items():
+            if not plist:
+                continue
+            arr = []
+            for pt in plist:
+                arr.append({
+                    "r": [round(float(v), 2) for v in pt.bounds()],
+                    "txt": pt.text,
+                    "bg": pt.bg_color,
+                    "fg": pt.fg_color,
+                    "fs": round(float(pt.font_size), 2),
+                    "b": bool(pt.bold),
+                    "al": pt.align,
+                    "ff": pt.font_family_kind,
+                    "it": bool(pt.italic),
+                    "lb": bool(pt.lead_bold),
+                    "bm": pt.bg_mode,
+                    "ls": round(float(pt.line_spacing), 2),
+                    "png": base64.b64encode(pt.bg_png).decode("ascii") if pt.bg_png else "",
+                })
+            if arr:
+                patches_out[str(int(pg))] = arr
+
+        if not pages_out and not patches_out:
+            return None
+        return {
+            "version": 1,
+            "source_path": os.path.abspath(source_path),
+            "saved_at": round(time.time(), 2),
+            "pages": pages_out,
+            "patches": patches_out,
+        }
+
+    def load_recovery_dict(self, data: dict) -> int:
+        """Kurtarma JSON sözlüğündeki çizim ve metin yamalarını bellekten yükler; yüklenen öğe sayısını döner."""
+        if not isinstance(data, dict):
+            return 0
+        self.clear()
+        count = 0
+        for pg_k, raw_strokes in (data.get("pages") or {}).items():
+            try:
+                pg = int(pg_k)
+            except (TypeError, ValueError):
+                continue
+            if pg < 0 or not isinstance(raw_strokes, list):
+                continue
+            for item in raw_strokes:
+                if not isinstance(item, dict):
+                    continue
+                pts = [(float(p[0]), float(p[1])) for p in (item.get("p") or []) if isinstance(p, (list, tuple)) and len(p) >= 2]
+                if not pts:
+                    continue
+                ws = [float(x) for x in (item.get("ws") or [])]
+                s = Stroke(
+                    kind=str(item.get("k", "pen")),
+                    color=str(item.get("c", "#EF4444")),
+                    width=float(item.get("w", 3.0)),
+                    pts=pts,
+                    alpha=float(item.get("a", 1.0)),
+                    pen_type=str(item.get("t", "round")),
+                    widths=ws,
+                )
+                self.pages.setdefault(pg, []).append(s)
+                self._undo.append(("add", pg, s))
+                count += 1
+
+        for pg_k, raw_patches in (data.get("patches") or {}).items():
+            try:
+                pg = int(pg_k)
+            except (TypeError, ValueError):
+                continue
+            if pg < 0 or not isinstance(raw_patches, list):
+                continue
+            for item in raw_patches:
+                if not isinstance(item, dict):
+                    continue
+                rect = item.get("r") or (0.0, 0.0, 100.0, 40.0)
+                if not isinstance(rect, (list, tuple)) or len(rect) < 4:
+                    continue
+                b64 = item.get("png") or ""
+                try:
+                    bg_bytes = base64.b64decode(b64.encode("ascii")) if b64 else b""
+                except Exception:
+                    bg_bytes = b""
+                pt = TextPatch(
+                    rect=(float(rect[0]), float(rect[1]), float(rect[2]), float(rect[3])),
+                    text=str(item.get("txt", "")),
+                    bg_color=str(item.get("bg", "#FFFFFF")),
+                    fg_color=str(item.get("fg", "#0F172A")),
+                    font_size=float(item.get("fs", 0.0)),
+                    bold=bool(item.get("b", False)),
+                    align=str(item.get("al", "left")),
+                    font_family_kind=str(item.get("ff", "sans")),
+                    italic=bool(item.get("it", False)),
+                    lead_bold=bool(item.get("lb", False)),
+                    bg_mode=str(item.get("bm", "solid")),
+                    bg_png=bg_bytes,
+                    line_spacing=float(item.get("ls", 1.20)),
+                )
+                self.patches.setdefault(pg, []).append(pt)
+                self._undo.append(("add_patch", pg, pt))
+                count += 1
+        return count
 
     # ---- PDF'e zengin metin + arka plan dokusu + vektörel çizim işleme
     @staticmethod
@@ -880,3 +1084,73 @@ class InkStore:
                     sh.finish(color=rgb, fill=None, width=s.width, closePath=False,
                               lineCap=1, lineJoin=1, stroke_opacity=s.alpha)
             sh.commit()
+
+
+# ==============================================================================
+# Geçici Çizim Kurtarma Dosyası Yardımcıları (~/.cache/tahtapdf/recovery/)
+# ==============================================================================
+def get_recovery_dir(base_dir: Optional[str] = None) -> str:
+    if base_dir:
+        return os.path.abspath(base_dir)
+    home_cache = os.path.join(os.path.expanduser("~"), ".cache", "tahtapdf", "recovery")
+    try:
+        parent = os.path.dirname(os.path.dirname(home_cache))
+        if os.path.isdir(os.path.expanduser("~")) and (os.path.isdir(parent) or os.access(os.path.expanduser("~"), os.W_OK)):
+            return home_cache
+    except Exception:
+        pass
+    return os.path.join(tempfile.gettempdir(), "tahtapdf_recovery")
+
+
+def recovery_path_for(source_path: str, recovery_dir: Optional[str] = None) -> str:
+    norm = os.path.normcase(os.path.abspath(source_path))
+    digest = hashlib.sha256(norm.encode("utf-8")).hexdigest()[:24]
+    return os.path.join(get_recovery_dir(recovery_dir), f"{digest}.json")
+
+
+def remove_recovery_file(source_path: Optional[str], recovery_dir: Optional[str] = None) -> None:
+    if not source_path:
+        return
+    try:
+        rp = recovery_path_for(source_path, recovery_dir)
+        if os.path.isfile(rp):
+            os.remove(rp)
+    except OSError:
+        pass
+
+
+def read_recovery_file(source_path: Optional[str], recovery_dir: Optional[str] = None) -> Optional[dict]:
+    if not source_path:
+        return None
+    rp = recovery_path_for(source_path, recovery_dir)
+    if not os.path.isfile(rp):
+        return None
+    try:
+        with open(rp, "r", encoding="utf-8") as fh:
+            data = json.load(fh)
+        if not isinstance(data, dict) or (not data.get("pages") and not data.get("patches")):
+            remove_recovery_file(source_path, recovery_dir)
+            return None
+        return data
+    except Exception:
+        return None
+
+
+def write_recovery_snapshot_atomic(snapshot: Optional[dict], target_path: str) -> None:
+    """Arka plan thread'inden atomik (.tmp -> os.replace) kurtarma JSON yazımı."""
+    if not snapshot or not target_path:
+        return
+    parent = os.path.dirname(target_path)
+    tmp = f"{target_path}.{os.getpid()}.{threading.get_ident()}.tmp"
+    try:
+        os.makedirs(parent, exist_ok=True)
+        payload = json.dumps(snapshot, ensure_ascii=False, separators=(",", ":"))
+        with open(tmp, "w", encoding="utf-8", newline="\n") as fh:
+            fh.write(payload)
+        os.replace(tmp, target_path)
+    except OSError:
+        try:
+            if os.path.isfile(tmp):
+                os.remove(tmp)
+        except OSError:
+            pass

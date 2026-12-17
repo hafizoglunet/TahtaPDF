@@ -91,17 +91,18 @@ class ColorDot(QPushButton):
 # Kademe tanımları: (ad, icon_px, font_px, pad_v, pad_h, spacing, margin_h, dot_px, dot_w, btn_h, nav_w, page_min_w, page_pad_h, page_font_px, pres_font_px, pres_pad_h, icon_only_secondary)
 _TIER_SPECS = (
     # Kademe A (width >= 1460 px: Full HD %100/%125, 4K %150): Simge + Metin, 20px ikon, 12px font, 22px nokta
-    ("A", 20, 12, 5, 7, 5, 12, 22, 27, 46, 38, 84, 9, 14, 13, 10, False),
-    # Kademe B (1180 <= width < 1460 px: Full HD %150 = 1280 px): Simge + Metin, 17px ikon, 11px font, padding 4px 5px, spacing 3px, 18px nokta
-    ("B", 17, 11, 4, 5, 3, 8, 18, 22, 44, 31, 64, 6, 13, 12, 8, False),
+    ("A", 20, 12, 5, 6, 4, 10, 22, 26, 46, 36, 80, 8, 14, 13, 10, False),
+    # Kademe B (1180 <= width < 1460 px: Full HD %150 = 1280 px): Simge + Metin, 16px ikon, 11px font, padding 4px 4px, spacing 2px, 18px nokta
+    ("B", 16, 11, 4, 4, 2, 6, 18, 21, 44, 29, 60, 5, 13, 12, 7, False),
     # Kademe C (width < 1180 px: %175-%200 = 960 px veya yarım ekran): ikincil araçlar sadece simge; Sunum ve < 1 / N > yazılı
-    ("C", 18, 11, 4, 5, 3, 8, 18, 22, 42, 31, 60, 5, 12, 12, 8, True),
+    ("C", 18, 11, 4, 4, 2, 6, 18, 21, 42, 29, 58, 5, 12, 12, 8, True),
     # Kademe D (ultra dar pencere emniyet kademesi): sıfır çakışma garantisi
-    ("D", 16, 11, 2, 3, 2, 4, 14, 18, 38, 25, 48, 4, 11, 11, 6, True),
+    ("D", 15, 11, 2, 2, 2, 4, 14, 17, 38, 24, 46, 4, 11, 11, 6, True),
 )
 
 
 class TopBar(QFrame):
+    fileMenuClicked = pyqtSignal()
     openClicked = pyqtSignal()
     saveClicked = pyqtSignal()
     pagesClicked = pyqtSignal()
@@ -115,8 +116,10 @@ class TopBar(QFrame):
     toolSelected = pyqtSignal(str)       # pan | pen | hl | eraser
     colorSelected = pyqtSignal(str)      # red | blue | yellow | black
     undoClicked = pyqtSignal()
+    redoClicked = pyqtSignal()
     focusClicked = pyqtSignal()
     blankClicked = pyqtSignal()
+    whiteboardClicked = pyqtSignal()
     presentClicked = pyqtSignal()
     aboutClicked = pyqtSignal()
     curtainClicked = pyqtSignal()
@@ -145,8 +148,10 @@ class TopBar(QFrame):
         self._main_lay = lay
 
         # 1) Dosya & Düzen
-        self._open = self._btn(lay, "Aç", "open", self.openClicked)
-        self._save = self._btn(lay, "Kaydet", "save", self.saveClicked)
+        self.file_btn = self._btn(
+            lay, "Dosya ▾", "open", self.fileMenuClicked,
+            tip="Dosya Menüsü (Aç, Kaydet, Farklı Kaydet, Yazdır, Son Dosyalar)",
+        )
         self._pages = self._btn(lay, "Sayfa", "pages", self.pagesClicked)
         self._sep(lay)
         # 2) Hızlı Gezinme
@@ -219,10 +224,15 @@ class TopBar(QFrame):
             self._cap_lay.addWidget(d)
         lay.addWidget(self._color_capsule)
         self._tool(lay, "hl", "Fosforlu ▾", "highlighter")
-        self._undo = self._btn(lay, "Geri", "undo", self.undoClicked)
+        self._undo = self._btn(lay, "Geri", "undo", self.undoClicked, tip="Geri Al (Ctrl+Z)")
+        self._redo = self._btn(lay, "İleri", "redo", self.redoClicked, tip="İleri Al (Ctrl+Y)")
         self._tool(lay, "eraser", "Silgi ▾", "eraser")
         self.focus_btn = self._btn(lay, "Odakla ▾", "focus", self.focusClicked, checkable=True, role="tool")
-        self._blank = self._btn(lay, "Boş+", "blank_page", self.blankClicked)
+        self._blank = self._btn(lay, "Boş+", "blank_page", self.blankClicked, tip="PDF içine boş sayfa ekle")
+        self.board_btn = self._btn(
+            lay, "Tahta", "whiteboard", self.whiteboardClicked,
+            checkable=True, role="tool", tip="Boş Tahta (Beyaz / Yeşil / Kareli) — PDF'ten çıkmadan",
+        )
         self.curtain_btn = self._btn(lay, "Perde", "curtain", self.curtainClicked, checkable=True, role="tool")
         lay.addStretch(1)
         # 4) Sunum & Bilgi
@@ -232,6 +242,9 @@ class TopBar(QFrame):
         self._present.setObjectName("PresentBtn")
         self._about = self._btn(lay, "Bilgi", "info", self.aboutClicked, tip="Hakkında")
 
+        self._can_undo = False
+        self._can_redo = False
+        self._last_has_doc: Optional[bool] = None
         self._apply_responsive_layout(force=True)
         self.sync("pan", "red", False, -1, 0)
         self.set_hl_color("#FACC15")
@@ -417,14 +430,19 @@ class TopBar(QFrame):
         spread: Optional[tuple] = None,
         two_page: Optional[bool] = None,
     ) -> None:
-        # Aynı anda yalnızca TEK araç mavi: Odakla aktifse o, değilse seçili araç.
+        # Aynı anda yalnızca TEK araç mavi; yalnızca değişen butonları güncelle (gereksiz repaint yok).
         for k, b in self._tools.items():
-            b.setChecked(k == tool and not focus_on)
+            want = (k == tool and not focus_on)
+            if b.isChecked() != want:
+                b.setChecked(want)
         for k, d in self._dots.items():
-            d.setChecked(k == color)
-            d.update()
-        self.focus_btn.setChecked(focus_on)
-        if two_page is not None:
+            want = (k == color)
+            if d.isChecked() != want:
+                d.setChecked(want)
+                d.update()
+        if self.focus_btn.isChecked() != bool(focus_on):
+            self.focus_btn.setChecked(bool(focus_on))
+        if two_page is not None and self.two_page_btn.isChecked() != bool(two_page):
             self.two_page_btn.setChecked(bool(two_page))
         self.set_page(page, total, spread=spread)
 
@@ -435,15 +453,33 @@ class TopBar(QFrame):
             new_txt = "%d-%d / %d" % (spread[0] + 1, spread[1] + 1, total)
         else:
             new_txt = "%d / %d" % (page + 1, total)
-        old_len = len(self.page_btn.text())
-        self.page_btn.setText(new_txt)
+        old_txt = self.page_btn.text()
+        if new_txt != old_txt:
+            self.page_btn.setText(new_txt)
         has = total > 0
-        for w in (self._prev, self._next, self.page_btn, self._fit, self.zoom_stack,
-                  self.zoom_in_btn, self.zoom_out_btn, self._save, self._pages,
-                  self._undo, self._blank, self.focus_btn):
-            w.setEnabled(has)
-        if len(new_txt) != old_len and self.width() > 0:
+        if has != self._last_has_doc:
+            self._last_has_doc = has
+            for w in (self._prev, self._next, self.page_btn, self._fit, self.zoom_stack,
+                      self.zoom_in_btn, self.zoom_out_btn, self._pages,
+                      self._blank, self.focus_btn):
+                w.setEnabled(has)
+            self._undo.setEnabled(has and self._can_undo)
+            self._redo.setEnabled(has and self._can_redo)
+        if len(new_txt) != len(old_txt) and self.width() > 0:
             self._apply_responsive_layout()
+
+    def set_undo_redo(self, can_undo: bool, can_redo: bool, has_doc: bool = True) -> None:
+        self._can_undo = bool(can_undo)
+        self._can_redo = bool(can_redo)
+        u_en = bool(has_doc) and self._can_undo
+        r_en = bool(has_doc) and self._can_redo
+        if self._undo.isEnabled() != u_en:
+            self._undo.setEnabled(u_en)
+        if self._redo.isEnabled() != r_en:
+            self._redo.setEnabled(r_en)
+
+    def set_whiteboard(self, on: bool) -> None:
+        self.board_btn.setChecked(bool(on))
 
     def set_two_page(self, on: bool) -> None:
         self.two_page_btn.setChecked(bool(on))

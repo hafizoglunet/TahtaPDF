@@ -153,6 +153,7 @@ class PageDrawer(QFrame):
     blankRequested = pyqtSignal()
     pdfRequested = pyqtSignal()
     rangeRequested = pyqtSignal()
+    bookmarkToggled = pyqtSignal(int)
     closeRequested = pyqtSignal()
     widthChanged = pyqtSignal(int)
     shown = pyqtSignal()
@@ -169,6 +170,7 @@ class PageDrawer(QFrame):
         self.ink_painter: Optional[Callable[[QPainter, int, QRectF, float], None]] = None
         self.multi = False
         self.checked: set[int] = set()
+        self.bookmarks: set[int] = set()
         self._loaded: set[int] = set()
         # Ana 4 sayfalık tuval önbelleğinden tamamen bağımsız hafif LRU (en fazla 80 küçük resim)
         self._thumb_cache: "OrderedDict[int, QPixmap]" = OrderedDict()
@@ -266,6 +268,19 @@ class PageDrawer(QFrame):
         row4.addWidget(self.blank_btn, 1)
         row4.addWidget(self.pdf_btn, 1)
         v.addLayout(row4)
+
+        # satır 5: hızlı sayfa yer imi (yıldızla + yıldızlı sayfaya atla)
+        row5 = QHBoxLayout()
+        self._row5 = row5
+        row5.setSpacing(5)
+        self.star_btn = self._btn("⭐ Yıldızla", "act", tip="Aktif sayfayı yer imlerine ekle / kaldır")
+        self.star_btn.clicked.connect(lambda: self._act(lambda i: self.bookmarkToggled.emit(i)))
+        self.next_star_btn = self._btn("★ Git (0)", "act", tip="Sonraki yıldızlı sayfaya atla")
+        self.next_star_btn.setEnabled(False)
+        self.next_star_btn.clicked.connect(self._jump_next_bookmark)
+        row5.addWidget(self.star_btn, 1)
+        row5.addWidget(self.next_star_btn, 1)
+        v.addLayout(row5)
 
         self.list = QListWidget(self)
         self.list.setObjectName("DrawerList")
@@ -574,7 +589,8 @@ class PageDrawer(QFrame):
             ph = self._placeholder
             isz = self.item_size
             for i in range(self.engine.page_count):
-                it = QListWidgetItem(ph, "Sayfa %d" % (i + 1))
+                lbl = "★ Sayfa %d" % (i + 1) if i in self.bookmarks else "Sayfa %d" % (i + 1)
+                it = QListWidgetItem(ph, lbl)
                 it.setSizeHint(isz)
                 self.list.addItem(it)
             if self.engine.page_count:
@@ -584,15 +600,53 @@ class PageDrawer(QFrame):
             self.list.blockSignals(False)
             self.list.setUpdatesEnabled(True)
         self._needs_items_layout = True
+        self._update_bookmark_ui()
         self._update_header()
         self._schedule_thumbnail_load()
 
+    def set_bookmarks(self, pages: list[int]) -> None:
+        new_bm = {int(p) for p in pages if int(p) >= 0}
+        changed = self.bookmarks ^ new_bm
+        self.bookmarks = new_bm
+        if self.isVisible():
+            cnt = self.list.count()
+            for i in changed:
+                if 0 <= i < cnt:
+                    it = self.list.item(i)
+                    if it is not None:
+                        it.setText("★ Sayfa %d" % (i + 1) if i in self.bookmarks else "Sayfa %d" % (i + 1))
+            self._update_bookmark_ui()
+
+    def _update_bookmark_ui(self) -> None:
+        if not self.isVisible():
+            return
+        cur = self.list.currentRow()
+        is_st = cur in self.bookmarks
+        self.star_btn.setText("★ Kaldır" if is_st else "⭐ Yıldızla")
+        cnt = len(self.bookmarks)
+        self.next_star_btn.setText("★ Git (%d)" % cnt)
+        self.next_star_btn.setEnabled(cnt > 0)
+
+    def _jump_next_bookmark(self) -> None:
+        if not self.bookmarks:
+            return
+        ordered = sorted(p for p in self.bookmarks if 0 <= p < self.engine.page_count)
+        if not ordered:
+            return
+        cur = self.list.currentRow()
+        nxt = next((p for p in ordered if p > cur), ordered[0])
+        self.set_current(nxt)
+        self.pageSelected.emit(nxt)
+
     def set_current(self, i: int) -> None:
+        if not self.isVisible():
+            return
         if 0 <= i < self.list.count() and self.list.currentRow() != i:
             self.list.blockSignals(True)
             self.list.setCurrentRow(i)
             self.list.scrollToItem(self.list.currentItem())
             self.list.blockSignals(False)
+            self._update_bookmark_ui()
             self._schedule_thumbnail_load()
 
     def invalidate_thumb(self, i: int) -> None:

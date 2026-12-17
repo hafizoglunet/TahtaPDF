@@ -2,6 +2,16 @@
 
 Biçim: [Keep a Changelog](https://keepachangelog.com/tr-TR/1.1.0/) · Sürümleme: [SemVer](https://semver.org/lang/tr/)
 
+## [1.3.3] — 2026-12-17
+
+### Eklendi
+- **Hafif Karşılama Ekranı (Splash):** Pardus ETAP (GNOME) üzerinde uygulama/PDF açılırken görünen siyah pencereyi ortadan kaldıran koyu arduvaz + zümrüt/teal temalı anında açılan karşılama ekranı eklendi; ana pencere ve ilk sayfa tamamen boyanmadan ekrana basılmaz.
+- **Üst Şerit `Dosya ▼` Menüsü (`Yazdır` Dahil) ve `Geri / İleri`:** Ayrı `Aç` ve `Kaydet` düğmeleri tek dokunmatik `Dosya ▼` menüsünde (Aç, Kaydet, Farklı Kaydet, Yazdır, Son Dosyalar) toplandı; `Geri` yanına `İleri` (`Ctrl+Y`, `Ctrl+Shift+Z`) ve boş yığında pasif görünüm eklendi.
+- **Sıfır Başlangıç Maliyetli Sınıf Araçları (Tümü Lazy):** Son 100 belge için otomatik kaldığı sayfa hafızası, tek dokunuşla sayfa yer imi (yıldızlama + hızlı atlama), **Spot Işığı (Fener)** dairesel/dikdörtgen aydınlatma, sunum modunda sol/sağ kenar dokunuşuyla sayfa çevirme, 350 ms hareketsizlikte arka plan `N+1` sayfa ön-hazırlama, sıfır-kasma ani kapanma/elektrik kesintisi çizim kurtarma, seçim çubuğunda **Panoya Kopyala (Görsel)** & **PNG Kaydet**, tek dokunuşla **Boş Tahta** (beyaz / yeşil / kareli) geçişi ve **Koyu Kağıt (Ters Renk)** göz koruma modu eklendi.
+
+### İyileştirildi
+- **Tam Gecikmeli (Lazy) OCR Yüklemesi:** `tesseract` ikili/dil dosyası taraması ve OCR görüntü işleme modüllerinin uygulama açılışında ve normal PDF okuma/çizim sırasında hiç yüklenmemesi garanti altına alındı.
+
 ## [1.3.2] — 2026-12-17
 
 ### Eklendi

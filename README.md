@@ -2,9 +2,9 @@
 
 **MEB etkileşimli tahtaları ve Pardus ETAP 23 için dokunmatik, çevrimdışı çalışan PDF ders ve sunum uygulaması.**
 
-![TahtaPDF v1.3.2 — Pardus & ETAP 23 Çevrimdışı PDF ve Ders Stüdyosu](docs/images/01_tahtapdf_kapak_banner.png)
+![TahtaPDF v1.3.3 — Pardus & ETAP 23 Çevrimdışı PDF ve Ders Stüdyosu](docs/images/01_tahtapdf_kapak_banner.png)
 
-- **Sürüm:** 1.3.2
+- **Sürüm:** 1.3.3
 - **Lisans:** [GNU AGPL-3.0-or-later](LICENSE) — özgür / açık kaynak yazılım
 - **Geliştirici:** Mahmut HAFIZOĞLU — <https://www.hafizoglu.net> · `hafizoglumhmt@gmail.com`
 - **Kaynak kodu (GitHub):** <https://github.com/hafizoglunet/TahtaPDF>
@@ -37,7 +37,8 @@ Etkileşimli tahtalarda PDF ders kitabı, soru bankası ve sunumlarla ders işle
 - **Kalem araçları:** 24 hazır + özel kalem rengi, 12 fosforlu rengi, hız duyarlı fırça/dolma/kaligrafi/kesik uçlar, ok/çizgi/dikdörtgen, lazer işaretçi, silgi.
 - **Sayfalar yan menüsü:** `QSplitter` ile daraltılıp genişletilebilir, PDF'i kesmeden kalan alana sığdırır; 80'lik bağımsız küçük resim önbelleği.
 - **Çevrimdışı karekod (QR) ve bağlantı okuyucu:** Sayfaya resim olarak basılmış karekodları, PDF bağlantılarını ve metin içindeki web adreslerini harici kütüphane olmadan çözer.
-- **Sayfa düzenleme:** Boş / kareli / çizgili sayfa ekleme, başka PDF'ten sayfa ekleme, döndürme, taşıma, çoklu silme.
+- **Sayfa düzenleme ve sınıf araçları:** Boş / kareli / çizgili sayfa ekleme, PDF'ten çıkmadan tek dokunuşla **Boş Tahta**, **Spot Işığı (Fener)**, **Koyu Kağıt (Ters Renk)**, **Dosya ▾ (`Yazdır` dahil)**, **Geri / İleri (`Undo/Redo`)**, seçili alanı **Panoya/PNG Kırpma**, **Sayfa Yer İmi (Yıldızla)** ve son 100 belge için kaldığı sayfa hafızası.
+- **Akıllı performans ve güvenlik:** Hafif açılış karşılama ekranı, tam gecikmeli (lazy) OCR, 350 ms hareketsizlikte `N+1` ön-hazırlama (0 ms sayfa geçişi), sunum modunda kenar dokunuşuyla sayfa çevirme ve sıfır-kasma ani kapanma çizim kurtarma (`~/.cache/tahtapdf/recovery/`).
 - **Pardus entegrasyonu:** Masaüstü kısayolu ve isteğe bağlı varsayılan PDF okuyucu kaydı.
 - **Gizlilik:** Uygulama arka planda internete bağlanmaz. Yalnızca kullanıcı **Bilgi → Güncelleme Kontrol Et** düğmesine bastığında `https://www.hafizoglu.net/versiyon/tahtapdf.json` dosyasını okur.
 
@@ -49,7 +50,7 @@ Etkileşimli tahtalarda PDF ders kitabı, soru bankası ve sunumlarla ders işle
 | **Soru Odaklama, Kronometre ve Karekod (QR) Algılama** | **Çevrimdışı Türkçe OCR ve Sınıf Perdesi** |
 | ![Soru Odaklama ve Kronometre](docs/images/04_tahtapdf_soru_odaklama_kronometre.png) | ![Çevrimdışı Türkçe OCR ve Sınıf Perdesi](docs/images/05_tahtapdf_turkce_ocr_ve_perde.png) |
 
-![TahtaPDF v1.3.2 Özellik Özeti İnfografiği](docs/images/06_tahtapdf_ozellikler_infografik.png)
+![TahtaPDF v1.3.3 Özellik Özeti İnfografiği](docs/images/06_tahtapdf_ozellikler_infografik.png)
 
 ## Sistem Gereksinimleri
 
@@ -62,14 +63,14 @@ Etkileşimli tahtalarda PDF ders kitabı, soru bankası ve sunumlarla ders işle
 
 ## Kurulum (Pardus ETAP 23)
 
-1. `tahtapdf_1.3.2_amd64.deb` dosyasını [proje sayfasından](https://www.hafizoglu.net/tahtapdf-pardus-etap-akilli-tahta-pdf-uygulamasi/) veya GitHub **Releases** bölümünden indirin.
+1. `tahtapdf_1.3.3_amd64.deb` dosyasını [proje sayfasından](https://www.hafizoglu.net/tahtapdf-pardus-etap-akilli-tahta-pdf-uygulamasi/) veya GitHub **Releases** bölümünden indirin.
 2. İsteğe bağlı bütünlük kontrolü (yayın sayfasındaki `SHA256SUMS.txt` ile karşılaştırın):
    ```bash
-   sha256sum tahtapdf_1.3.2_amd64.deb
+   sha256sum tahtapdf_1.3.3_amd64.deb
    ```
 3. Dosyaya çift tıklayıp **Pardus Paket Kurucu** ile kurun veya uçbirimden:
    ```bash
-   sudo dpkg -i tahtapdf_1.3.2_amd64.deb
+   sudo dpkg -i tahtapdf_1.3.3_amd64.deb
    ```
 4. Masaüstündeki **TahtaPDF** kısayolundan veya uygulama menüsünden açın. Komut satırından: `tahtapdf dosya.pdf`
 
@@ -93,7 +94,7 @@ python packaging/build_deb.py --fetch-vendor      # PyMuPDF (Linux x86_64 / cp31
 python packaging/fetch_pyqt5_linux.py             # PyQt5 + Qt5 + Debian 12 XCB kütüphaneleri -> vendor_pyqt5_linux/
 python packaging/fetch_ocr_vendor.py              # Debian 12 Tesseract + tessdata_fast -> vendor_ocr_linux/, tessdata/
 python packaging/collect_licenses.py              # Üçüncü taraf lisans dosyaları ve envanter -> licenses/
-python packaging/build_deb.py                     # dist/tahtapdf_1.3.2_amd64.deb
+python packaging/build_deb.py                     # dist/tahtapdf_1.3.3_amd64.deb
 python tests/verify_deb.py                        # paket yapısı, lisans dosyaları ve bağımlılık doğrulaması
 python packaging/make_release.py                  # dist/yayin/: .deb + kaynak arşivi + SHA256SUMS + tahtapdf.json
 ```

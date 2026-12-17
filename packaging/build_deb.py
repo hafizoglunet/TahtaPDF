@@ -34,7 +34,7 @@ from core import APP_AUTHOR, APP_EMAIL, APP_REPO_URL, APP_VERSION, APP_WEBSITE  
 
 PKG = "tahtapdf"
 INSTALL = "/opt/tahtapdf"
-DEFAULT_VERSION = "1.3.2"
+DEFAULT_VERSION = "1.3.3"
 VERSION = (APP_VERSION or DEFAULT_VERSION).split("-")[0]
 TEXT_SUFFIXES = (".py", ".md", ".txt", ".desktop", ".svg", ".sh", ".cfg", ".json")
 
@@ -487,6 +487,7 @@ def build() -> str:
             },
         },
         "changelog": [
+            "v1.3.3: Siyah açılış ekranını kaldıran karşılama ekranı, Dosya menüsü (Yazdır dahil), Geri/İleri, tam lazy OCR, arka plan N+1 ön-hazırlama, sunum kenar dokunuşuyla sayfa çevirme, Spot Işığı, ani kapanma kurtarma, sayfa yer imi, boş tahta, kırpma ve koyu kağıt modu eklendi",
             "v1.3.2: Üst şeride kompakt altlı üstlü +/- yakınlaştırma bloğu, hızlı açılış optimizasyonu ve sunum modunda taşınabilir mini kapsül eklendi",
             "v1.3.1: 2 Sayfa Yan Yana (Çift Sayfa / Kitap Görünümü) ve İlk Sayfa Tek Kapak (1 | 2-3) eşleme desteği eklendi",
             "İnternetsiz Pardus ETAP 23 (GNOME) tahtalar için dış bağımlılık istemeyen %100 çevrimdışı .deb kurulum yapısı",
