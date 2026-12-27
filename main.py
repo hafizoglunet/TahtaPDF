@@ -20,6 +20,17 @@ if sys.platform.startswith("linux"):
     os.environ.setdefault("QT_QPA_PLATFORM", "xcb")
 
 APP_DIR = os.path.dirname(os.path.abspath(__file__))
+if APP_DIR not in sys.path:
+    sys.path.insert(0, APP_DIR)
+
+# Alt süreç PDF render işçisi (--render-worker): PyQt5 yüklemeden ve stdout'a dokunmadan doğrudan çalışır.
+if len(sys.argv) >= 2 and sys.argv[1] == "--render-worker":
+    if sys.platform.startswith("linux"):
+        for _vp in (os.path.join(APP_DIR, "vendor"), "/opt/tahtapdf/vendor"):
+            if os.path.isdir(_vp) and _vp not in sys.path:
+                sys.path.insert(0, _vp)
+    from core.render_worker import main as _render_worker_main
+    raise SystemExit(_render_worker_main())
 
 
 def resolve_error_log_path() -> str:
@@ -295,6 +306,9 @@ def main() -> int:
         )
 
     app = QApplication(sys.argv)
+    # Yerel sistem yazı tipini QSS universal selector yerine tek seferde ata (Linux fontconfig yükünü keser)
+    _default_font = QFont("Noto Sans" if sys.platform.startswith("linux") else "Segoe UI", 10)
+    app.setFont(_default_font)
     # Pardus panel eşleşmesi: WM_CLASS=tahtapdf ve tahtapdf.desktop
     app.setApplicationName("tahtapdf")
     app.setApplicationDisplayName("TahtaPDF")
@@ -321,17 +335,23 @@ def main() -> int:
     icon = app_icon()
     app.setWindowIcon(icon)
     app.setStyleSheet(APP_STYLESHEET)
-    win = MainWindow()
+    win = MainWindow(skip_welcome_refresh=bool(cli_file))
     win_ref["win"] = win
 
-    # Komut satırından belge geldiyse ana pencereyi göstermeden önce yükle ve ilk sayfayı hazırla (siyah ekran yok)
+    # Pencereyi açılış öncesi gerçek ekran boyutuna ayarla (1280x800 -> 1920x1080 çift render'ı %100 önle)
+    _scr = QGuiApplication.primaryScreen()
+    if _scr is not None:
+        _ag = _scr.availableGeometry()
+        if _ag.width() >= 640 and _ag.height() >= 480:
+            win.setGeometry(_ag)
+
+    # Komut satırından belge geldiyse ana pencereyi göstermeden önce gerçek ekran ölçüsünde hazırla
     if cli_file:
         splash.set_status(f"Belge hazırlanıyor: {os.path.basename(cli_file)}")
         app.processEvents()
         win.open_file(cli_file)
         app.processEvents()
 
-    win.show()
     win.showMaximized()
     app.processEvents()
     splash.close()

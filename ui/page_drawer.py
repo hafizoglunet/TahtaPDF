@@ -5,7 +5,7 @@
 from __future__ import annotations
 
 from collections import OrderedDict
-from typing import Callable, Optional
+from typing import Callable, Optional, Sequence
 
 from PyQt5.QtCore import QPoint, QRect, QRectF, QSize, Qt, QTimer, pyqtSignal
 from PyQt5.QtGui import QColor, QIcon, QPainter, QPen, QPixmap
@@ -16,6 +16,7 @@ from PyQt5.QtWidgets import (
     QLabel,
     QListWidget,
     QListWidgetItem,
+    QMenu,
     QPushButton,
     QScroller,
     QSizePolicy,
@@ -24,6 +25,7 @@ from PyQt5.QtWidgets import (
     QStyledItemDelegate,
     QVBoxLayout,
     QWidget,
+    QWidgetAction,
 )
 
 from core.pdf_engine import PdfEngine
@@ -39,7 +41,9 @@ DRAWER_WIDTH_KEY = "drawer_width"
 
 MAX_THUMB_LRU = 80            # En fazla 80 küçük resim (~3-4 MB RAM), ana 4 sayfalık tuval önbelleğinden tamamen bağımsız
 VIEWPORT_BUFFER_PX = 300      # Üstten ve alttan 3-4 kart tampon payı
-PUMP_BATCH_SIZE = 3           # Her adımda 3 küçük resim üret, kalan varsa 15 ms sonra devam et
+PUMP_BATCH_SIZE = 8           # Her adımda en fazla 8 görünür küçük resmi arka plan işçisine kuyrukla (UI blokajı = 0 ms)
+THUMB_DEBOUNCE_MS = 55        # Çekmece açma/kaydırmada 55 ms hareketsizlik sonrası arka plan taraması
+THUMB_PAGE_TURN_DEBOUNCE_MS = 160  # Hızlı sayfa geçişinde küçük resim isteğini 160 ms ertele (sıfır takılma)
 
 CARD_W, CARD_H = 132, 92      # standart önizleme yuvası (260 px çekmece için)
 ITEM_SIZE = QSize(228, 108)   # standart sayfa kartı satır boyutu
@@ -149,7 +153,8 @@ class PageDrawer(QFrame):
     deleteRequested = pyqtSignal(int)
     deleteManyRequested = pyqtSignal(list)
     rotateRequested = pyqtSignal(int, int)
-    moveRequested = pyqtSignal(int, int)
+    rotatePagesRequested = pyqtSignal(list, int)
+    rotateAllRequested = pyqtSignal(int)
     blankRequested = pyqtSignal()
     pdfRequested = pyqtSignal()
     rangeRequested = pyqtSignal()
@@ -172,15 +177,18 @@ class PageDrawer(QFrame):
         self.checked: set[int] = set()
         self.bookmarks: set[int] = set()
         self._loaded: set[int] = set()
+        self._pending_thumbs: set[int] = set()
         # Ana 4 sayfalık tuval önbelleğinden tamamen bağımsız hafif LRU (en fazla 80 küçük resim)
         self._thumb_cache: "OrderedDict[int, QPixmap]" = OrderedDict()
         self.card_w = CARD_W
         self.card_h = CARD_H
         self.item_size = QSize(ITEM_SIZE)
         self._compact_mode: Optional[str] = None
+        self._last_qss = ""
         self._pending_card: tuple[int, int, QSize] = (CARD_W, CARD_H, QSize(ITEM_SIZE))
         self._placeholder = QIcon()
         self._needs_items_layout = True
+        self._doc_sig: Optional[tuple] = None
 
         v = QVBoxLayout(self)
         self._root_lay = v
@@ -204,28 +212,19 @@ class PageDrawer(QFrame):
         head.addWidget(self.close_btn)
         v.addLayout(head)
 
-        # satır 1: döndür / taşı
+        # satır 1: tam genişlikte belirgin döndür menüsü
         bar = QHBoxLayout()
         self._rot_bar = bar
-        bar.setSpacing(5)
-        self._rot_btns: list[tuple[QPushButton, str]] = []
-        for icon, tip, fn in (
-            ("rotl", "Sola döndür", lambda: self._act(lambda i: self.rotateRequested.emit(i, 270))),
-            ("rotr", "Sağa döndür", lambda: self._act(lambda i: self.rotateRequested.emit(i, 90))),
-            ("up", "Yukarı taşı", lambda: self._act(lambda i: self.moveRequested.emit(i, i - 1))),
-            ("down", "Aşağı taşı", lambda: self._act(lambda i: self.moveRequested.emit(i, i + 1))),
-        ):
-            b = QPushButton("", self)
-            b.setProperty("drawerRole", "act")
-            b.setIcon(get_icon(icon, "#F8FAFC", 21, dpr_of(self)))
-            b.setIconSize(QSize(21, 21))
-            b.setToolTip(tip)
-            b.setMinimumSize(36, 40)
-            b.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
-            b.setFocusPolicy(Qt.NoFocus)
-            b.clicked.connect(lambda _c=False, f=fn: f())
-            self._rot_btns.append((b, icon))
-            bar.addWidget(b, 1)
+        bar.setSpacing(0)
+        self.rotate_btn = QPushButton("↻ Döndür ▾", self)
+        self.rotate_btn.setObjectName("DrawerRotateBtn")
+        self.rotate_btn.setProperty("drawerRole", "rotate")
+        self.rotate_btn.setToolTip("Sayfayı, seçili sayfaları veya tüm sayfaları döndür")
+        self.rotate_btn.setMinimumSize(96, 42)
+        self.rotate_btn.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
+        self.rotate_btn.setFocusPolicy(Qt.NoFocus)
+        self.rotate_btn.clicked.connect(self._open_rotate_menu)
+        bar.addWidget(self.rotate_btn, 1)
         v.addLayout(bar)
 
         # satır 2: çoklu seç + sil
@@ -299,24 +298,26 @@ class PageDrawer(QFrame):
 
         self._placeholder = QIcon(self._card(None))
 
-        # 40 ms tek atımlık görünür bölge tarama tetikleyicisi
+        # 160 ms tek atımlık görünür bölge tarama tetikleyicisi (hızlı sayfa geçişinde sıfır takılma)
         self._timer = QTimer(self)
         self._timer.setSingleShot(True)
-        self._timer.setInterval(40)
+        self._timer.setInterval(THUMB_DEBOUNCE_MS)
         self._timer.timeout.connect(self._pump)
 
-        # Çok sayıda kart varsa arayüzü dondurmadan 15 ms aralıklarla 3'erli paket yükleme zamanlayıcısı
+        # Çok sayıda kart varsa arayüzü dondurmadan 18 ms aralıklarla 2'şerli paket yükleme zamanlayıcısı
         self._continue_timer = QTimer(self)
         self._continue_timer.setSingleShot(True)
-        self._continue_timer.setInterval(15)
+        self._continue_timer.setInterval(18)
         self._continue_timer.timeout.connect(self._pump)
 
         # Kaydırma çubuğu, aralık değişimi ve dokunmatik kinetik kaydırma sinyalleri
         vbar = self.list.verticalScrollBar()
-        vbar.valueChanged.connect(lambda _v: self._schedule_thumbnail_load())
+        vbar.valueChanged.connect(self._on_scroll_value_changed)
         vbar.rangeChanged.connect(lambda _mn, _mx: self._schedule_thumbnail_load())
         scroller = QScroller.scroller(self.list.viewport())
         scroller.stateChanged.connect(lambda _st: self._schedule_thumbnail_load())
+        if hasattr(self.engine, "thumbnail_rendered"):
+            self.engine.thumbnail_rendered.connect(self._on_engine_thumbnail_rendered)
 
         # Sürükleme sırasında küçük resim boyutu değişimini 75 ms geciktiren Faz 1 koruma zamanlayıcısı
         self._thumb_settle = QTimer(self)
@@ -340,11 +341,21 @@ class PageDrawer(QFrame):
             b.setToolTip(tip)
         return b
 
-    def _schedule_thumbnail_load(self) -> None:
-        """Görünür ve tampon bölgedeki küçük resimleri 40 ms tek atımlık zamanlayıcıyla planlar."""
+    def _on_scroll_value_changed(self, _v: int) -> None:
         if not self.isVisible() or not self.engine.is_open or self.list.count() == 0:
             return
-        self._timer.start(40)
+        if self._pending_thumbs:
+            self._pending_thumbs.clear()
+            if hasattr(self.engine, "cancel_thumbnail_requests"):
+                self.engine.cancel_thumbnail_requests()
+        self._schedule_thumbnail_load(THUMB_DEBOUNCE_MS)
+
+    def _schedule_thumbnail_load(self, delay_ms: int = THUMB_DEBOUNCE_MS) -> None:
+        """Görünür ve tampon bölgedeki küçük resimleri tek atımlık zamanlayıcıyla planlar."""
+        if not self.isVisible() or not self.engine.is_open or self.list.count() == 0:
+            return
+        self._continue_timer.stop()
+        self._timer.start(int(delay_ms))
 
     def get_thumbnail_pixmap(self, row: int) -> Optional[QPixmap]:
         """İlgili sayfanın gerçek küçük resmi yüklendiyse QPixmap döndürür; henüz placeholder ise None döndürür."""
@@ -368,6 +379,9 @@ class PageDrawer(QFrame):
     def _clear_thumb_cache(self) -> None:
         self._thumb_cache.clear()
         self._loaded.clear()
+        self._pending_thumbs.clear()
+        if hasattr(self.engine, "cancel_thumbnail_requests"):
+            self.engine.cancel_thumbnail_requests()
 
     # ---------------------------------------------------------------- dar / standart / geniş duyarlı düzen
     @staticmethod
@@ -385,6 +399,8 @@ class PageDrawer(QFrame):
     def _apply_responsive_drawer(self, w: int, immediate: bool = False) -> None:
         w = max(DRAWER_MIN_W, min(DRAWER_MAX_W, int(w)))
         band, cw, ch, isz = self._compute_card_geometry(w)
+        if band == self._compact_mode and cw == self.card_w and ch == self.card_h and isz == self.item_size:
+            return
 
         if band != self._compact_mode:
             self._compact_mode = band
@@ -393,12 +409,10 @@ class PageDrawer(QFrame):
                 self._root_lay.setContentsMargins(6, 8, 6, 8)
                 self._root_lay.setSpacing(5)
                 self.close_btn.setFixedSize(36, 36)
-                self._rot_bar.setSpacing(3)
-                for rb, iname in self._rot_btns:
-                    rb.setMinimumSize(34, 38)
-                    rb.setFixedHeight(38)
-                    rb.setIcon(get_icon(iname, "#F8FAFC", 18, d))
-                    rb.setIconSize(QSize(18, 18))
+                self._rot_bar.setSpacing(0)
+                self.rotate_btn.setMinimumSize(0, 38)
+                self.rotate_btn.setFixedHeight(38)
+                self.rotate_btn.setText("↻ Döndür ▾")
                 for b in (self.multi_btn, self.del_btn, self.blank_btn, self.pdf_btn):
                     b.setFixedHeight(40)
                 for b in (self.range_btn, self.all_btn, self.clear_btn):
@@ -409,24 +423,26 @@ class PageDrawer(QFrame):
                 self.range_btn.setText("Aralık")
                 self.all_btn.setText("Tümü")
                 self.clear_btn.setText("Temiz")
-                self.setStyleSheet(
+                qss = (
                     "QFrame#DrawerFrame QLabel#DrawerTitle { font-size: 13px; }"
                     "QFrame#DrawerFrame QPushButton[drawerRole=\"act\"],"
+                    "QFrame#DrawerFrame QPushButton[drawerRole=\"rotate\"],"
                     "QFrame#DrawerFrame QPushButton[drawerRole=\"danger\"] {"
                     "  font-size: 11px; padding: 2px 4px;"
                     "}"
                     "QFrame#DrawerFrame QListWidget#DrawerList { font-size: 12px; }"
                 )
+                if qss != self._last_qss:
+                    self._last_qss = qss
+                    self.setStyleSheet(qss)
             elif band == "standard":
                 self._root_lay.setContentsMargins(10, 10, 10, 10)
                 self._root_lay.setSpacing(7)
                 self.close_btn.setFixedSize(44, 44)
-                self._rot_bar.setSpacing(5)
-                for rb, iname in self._rot_btns:
-                    rb.setMinimumSize(40, 44)
-                    rb.setFixedHeight(44)
-                    rb.setIcon(get_icon(iname, "#F8FAFC", 21, d))
-                    rb.setIconSize(QSize(21, 21))
+                self._rot_bar.setSpacing(0)
+                self.rotate_btn.setMinimumSize(0, 44)
+                self.rotate_btn.setFixedHeight(44)
+                self.rotate_btn.setText("↻ Döndür ▾")
                 for b in (self.multi_btn, self.del_btn, self.blank_btn, self.pdf_btn):
                     b.setFixedHeight(44)
                 for b in (self.range_btn, self.all_btn, self.clear_btn):
@@ -437,24 +453,26 @@ class PageDrawer(QFrame):
                 self.range_btn.setText("🔢 Aralık Seç")
                 self.all_btn.setText("Tümünü Seç")
                 self.clear_btn.setText("Temizle")
-                self.setStyleSheet(
+                qss = (
                     "QFrame#DrawerFrame QLabel#DrawerTitle { font-size: 16px; }"
                     "QFrame#DrawerFrame QPushButton[drawerRole=\"act\"],"
+                    "QFrame#DrawerFrame QPushButton[drawerRole=\"rotate\"],"
                     "QFrame#DrawerFrame QPushButton[drawerRole=\"danger\"] {"
                     "  font-size: 12px; padding: 4px 6px;"
                     "}"
                     "QFrame#DrawerFrame QListWidget#DrawerList { font-size: 13px; }"
                 )
+                if qss != self._last_qss:
+                    self._last_qss = qss
+                    self.setStyleSheet(qss)
             else:
                 self._root_lay.setContentsMargins(12, 12, 12, 12)
                 self._root_lay.setSpacing(8)
                 self.close_btn.setFixedSize(46, 46)
-                self._rot_bar.setSpacing(6)
-                for rb, iname in self._rot_btns:
-                    rb.setMinimumSize(44, 46)
-                    rb.setFixedHeight(46)
-                    rb.setIcon(get_icon(iname, "#F8FAFC", 22, d))
-                    rb.setIconSize(QSize(22, 22))
+                self._rot_bar.setSpacing(0)
+                self.rotate_btn.setMinimumSize(0, 46)
+                self.rotate_btn.setFixedHeight(46)
+                self.rotate_btn.setText("↻ Döndür ▾")
                 for b in (self.multi_btn, self.del_btn, self.blank_btn, self.pdf_btn):
                     b.setFixedHeight(46)
                 for b in (self.range_btn, self.all_btn, self.clear_btn):
@@ -465,14 +483,18 @@ class PageDrawer(QFrame):
                 self.range_btn.setText("🔢 Aralık Seç")
                 self.all_btn.setText("Tümünü Seç")
                 self.clear_btn.setText("Temizle")
-                self.setStyleSheet(
+                qss = (
                     "QFrame#DrawerFrame QLabel#DrawerTitle { font-size: 17px; }"
                     "QFrame#DrawerFrame QPushButton[drawerRole=\"act\"],"
+                    "QFrame#DrawerFrame QPushButton[drawerRole=\"rotate\"],"
                     "QFrame#DrawerFrame QPushButton[drawerRole=\"danger\"] {"
                     "  font-size: 13px; padding: 4px 8px;"
                     "}"
                     "QFrame#DrawerFrame QListWidget#DrawerList { font-size: 14px; }"
                 )
+                if qss != self._last_qss:
+                    self._last_qss = qss
+                    self.setStyleSheet(qss)
             self._update_header()
 
         self._pending_card = (cw, ch, isz)
@@ -577,6 +599,42 @@ class PageDrawer(QFrame):
                 self.deleteRequested.emit(i)
 
     # ---------------------------------------------------------------- liste
+    def _current_doc_sig(self) -> tuple:
+        return (
+            self.engine.file_path,
+            self.engine.page_count,
+            getattr(self.engine, "rects_version", 0),
+        )
+
+    def sync_or_refresh(self, current: int = 0) -> None:
+        """Belge değişmediyse 80'lik küçük resim önbelleğini ve listeyi silmeden O(1) senkronlar."""
+        if (
+            self._doc_sig == self._current_doc_sig()
+            and self.list.count() == self.engine.page_count
+            and self.engine.page_count > 0
+        ):
+            target = max(0, min(current, self.engine.page_count - 1))
+            vbar = self.list.verticalScrollBar()
+            self.list.blockSignals(True)
+            vbar.blockSignals(True)
+            try:
+                if self.list.currentRow() != target:
+                    self.list.setCurrentRow(target)
+                it = self.list.item(target)
+                if it is not None:
+                    ir = self.list.visualItemRect(it)
+                    if ir.isEmpty() or not self.list.viewport().rect().contains(ir):
+                        self.list.scrollToItem(it, QAbstractItemView.EnsureVisible)
+            finally:
+                vbar.blockSignals(False)
+                self.list.blockSignals(False)
+            self._update_bookmark_ui()
+            self._update_header()
+            if target not in self._loaded:
+                self._schedule_thumbnail_load()
+            return
+        self.refresh(current)
+
     def refresh(self, current: int = 0) -> None:
         if self.width() >= DRAWER_MIN_W:
             self._apply_responsive_drawer(self.width(), immediate=True)
@@ -599,6 +657,7 @@ class PageDrawer(QFrame):
         finally:
             self.list.blockSignals(False)
             self.list.setUpdatesEnabled(True)
+        self._doc_sig = self._current_doc_sig()
         self._needs_items_layout = True
         self._update_bookmark_ui()
         self._update_header()
@@ -621,11 +680,16 @@ class PageDrawer(QFrame):
         if not self.isVisible():
             return
         cur = self.list.currentRow()
-        is_st = cur in self.bookmarks
-        self.star_btn.setText("★ Kaldır" if is_st else "⭐ Yıldızla")
+        star_txt = "★ Kaldır" if (cur in self.bookmarks) else "⭐ Yıldızla"
+        if self.star_btn.text() != star_txt:
+            self.star_btn.setText(star_txt)
         cnt = len(self.bookmarks)
-        self.next_star_btn.setText("★ Git (%d)" % cnt)
-        self.next_star_btn.setEnabled(cnt > 0)
+        nxt_txt = "★ Git (%d)" % cnt
+        if self.next_star_btn.text() != nxt_txt:
+            self.next_star_btn.setText(nxt_txt)
+        en = cnt > 0
+        if self.next_star_btn.isEnabled() != en:
+            self.next_star_btn.setEnabled(en)
 
     def _jump_next_bookmark(self) -> None:
         if not self.bookmarks:
@@ -642,21 +706,118 @@ class PageDrawer(QFrame):
         if not self.isVisible():
             return
         if 0 <= i < self.list.count() and self.list.currentRow() != i:
+            self._continue_timer.stop()
+            vbar = self.list.verticalScrollBar()
+            scrolled = False
             self.list.blockSignals(True)
-            self.list.setCurrentRow(i)
-            self.list.scrollToItem(self.list.currentItem())
-            self.list.blockSignals(False)
+            vbar.blockSignals(True)
+            try:
+                self.list.setCurrentRow(i)
+                it = self.list.item(i)
+                if it is not None:
+                    vp_rect = self.list.viewport().rect()
+                    ir = self.list.visualItemRect(it)
+                    if ir.isEmpty() or not vp_rect.contains(ir):
+                        self.list.scrollToItem(it, QAbstractItemView.EnsureVisible)
+                        scrolled = True
+            finally:
+                vbar.blockSignals(False)
+                self.list.blockSignals(False)
             self._update_bookmark_ui()
-            self._schedule_thumbnail_load()
+            if scrolled or (i not in self._loaded):
+                self._schedule_thumbnail_load(THUMB_PAGE_TURN_DEBOUNCE_MS)
+
+    def _emit_rotate_selection(self, deg: int) -> None:
+        if self.multi and len(self.checked) > 1:
+            self.rotatePagesRequested.emit(sorted(self.checked), deg)
+            return
+        if self.multi and len(self.checked) == 1:
+            self.rotateRequested.emit(next(iter(self.checked)), deg)
+            return
+        i = self.list.currentRow()
+        if i >= 0:
+            self.rotateRequested.emit(i, deg)
+
+    @staticmethod
+    def _add_menu_header(menu: QMenu, title: str) -> None:
+        wa = QWidgetAction(menu)
+        lbl = QLabel(title, menu)
+        lbl.setStyleSheet(
+            "color: #38BDF8; font-size: 12px; font-weight: 800; "
+            "padding: 6px 14px 4px 14px; background: transparent;"
+        )
+        wa.setDefaultWidget(lbl)
+        menu.addAction(wa)
+
+    def build_rotate_menu(self) -> QMenu:
+        """Dokunmatik dostu döndürme açılır menüsünü oluşturur (Bu Sayfa / Seçili Sayfalar + Tüm Sayfalar)."""
+        menu = QMenu(self)
+        menu.setObjectName("DrawerRotateMenu")
+        menu.setMinimumWidth(250)
+
+        sec1 = (
+            "Seçili Sayfalar (%d)" % len(self.checked)
+            if (self.multi and len(self.checked) > 1)
+            else "Bu Sayfa"
+        )
+        self._add_menu_header(menu, sec1)
+        for label, deg in (
+            ("↻ 90° Sağa Döndür", 90),
+            ("↺ 90° Sola Döndür", 270),
+            ("⇅ 180° Döndür", 180),
+        ):
+            act = menu.addAction(label)
+            act.triggered.connect(lambda _c=False, d=deg: self._emit_rotate_selection(d))
+
+        menu.addSeparator()
+        self._add_menu_header(menu, "Tüm Sayfalar")
+        for label, deg in (
+            ("↻ Tümünü 90° Sağa Döndür", 90),
+            ("↺ Tümünü 90° Sola Döndür", 270),
+            ("⇅ Tümünü 180° Döndür", 180),
+        ):
+            act = menu.addAction(label)
+            act.triggered.connect(lambda _c=False, d=deg: self.rotateAllRequested.emit(d))
+        return menu
+
+    def _open_rotate_menu(self) -> None:
+        if not self.engine.is_open or self.engine.page_count <= 0:
+            return
+        menu = self.build_rotate_menu()
+        pos = self.rotate_btn.mapToGlobal(QPoint(0, self.rotate_btn.height() + 4))
+        menu.exec_(pos)
 
     def invalidate_thumb(self, i: int) -> None:
         it = self.list.item(i)
         if it is not None:
             it.setIcon(self._placeholder)
         self._loaded.discard(i)
+        self._pending_thumbs.discard(i)
         self._thumb_cache.pop(i, None)
         if self.isVisible():
             self._schedule_thumbnail_load()
+
+    def invalidate_thumbs(self, indices: Optional[Sequence[int]] = None) -> None:
+        """Tekil, çoklu veya tüm sayfaların küçük resim önbelleğini arayüzü dondurmadan yeniler."""
+        if indices is None:
+            affected = set(self._loaded) | set(self._thumb_cache.keys())
+            self._clear_thumb_cache()
+            for idx in affected:
+                it = self.list.item(idx)
+                if it is not None:
+                    it.setIcon(self._placeholder)
+        else:
+            for idx in indices:
+                it = self.list.item(idx)
+                if it is not None:
+                    it.setIcon(self._placeholder)
+                self._loaded.discard(idx)
+                self._pending_thumbs.discard(idx)
+                self._thumb_cache.pop(idx, None)
+        if self.isVisible() and self.engine.is_open:
+            self._timer.stop()
+            self._continue_timer.stop()
+            self._pump()
 
     def _row_changed(self, row: int) -> None:
         if row >= 0 and not self.multi:
@@ -688,7 +849,7 @@ class PageDrawer(QFrame):
             tw, th = lw * sc, lh * sc
             x, y = (cw - tw) / 2.0, (ch - th) / 2.0
             target_r = QRectF(x, y, max(1.0, tw), max(1.0, th))
-            p.setRenderHint(QPainter.SmoothPixmapTransform, True)
+            p.setRenderHint(QPainter.SmoothPixmapTransform, False)
             p.drawPixmap(target_r, page_pix, QRectF(0, 0, page_pix.width(), page_pix.height()))
             if self.ink_painter is not None and page_idx is not None and self.engine.is_open:
                 sz = self.engine.get_page_size(page_idx)
@@ -743,7 +904,8 @@ class PageDrawer(QFrame):
         super().showEvent(e)
         if self.width() >= DRAWER_MIN_W:
             self._apply_responsive_drawer(self.width(), immediate=True)
-        self._schedule_thumbnail_load()
+        if self.list.count() > 0:
+            self._schedule_thumbnail_load(THUMB_DEBOUNCE_MS)
         self.shown.emit()
 
     def hideEvent(self, e) -> None:  # noqa: N802
@@ -751,31 +913,55 @@ class PageDrawer(QFrame):
         self._timer.stop()
         self._continue_timer.stop()
         self._thumb_settle.stop()
+        self._pending_thumbs.clear()
+        if hasattr(self.engine, "cancel_thumbnail_requests"):
+            self.engine.cancel_thumbnail_requests()
         self.hidden.emit()
 
+    def _on_engine_thumbnail_rendered(self, row: int, pix: QPixmap) -> None:
+        self._pending_thumbs.discard(row)
+        if not self.isVisible() or not self.engine.is_open or not (0 <= row < self.list.count()):
+            return
+        it = self.list.item(row)
+        if it is not None and pix is not None and not pix.isNull():
+            card_pm = self._card(pix, page_idx=row)
+            it.setIcon(QIcon(card_pm))
+            self._put_thumb_cache(row, card_pm)
+        if self.isVisible() and not self._timer.isActive() and not self._continue_timer.isActive():
+            candidates = self._visible_and_buffered_rows()
+            if any((r not in self._loaded and r not in self._pending_thumbs) for r in candidates):
+                self._continue_timer.start(15)
+
     def _pump(self) -> None:
+        if not self.isVisible():
+            return
         n = self.list.count()
         if n == 0 or not self.engine.is_open:
             return
         candidates = self._visible_and_buffered_rows()
-        pending = [r for r in candidates if r not in self._loaded]
+        pending = [r for r in candidates if r not in self._loaded and r not in self._pending_thumbs]
         if not pending:
             return
 
         cw, ch = max(48, self.card_w), max(36, self.card_h)
         dpr = dpr_of(self)
+        has_async = hasattr(self.engine, "request_thumbnail_async")
         for r in pending[:PUMP_BATCH_SIZE]:
             sz = self.engine.get_page_size(r)
             s = min((cw - 4) / max(1.0, sz.width()), (ch - 4) / max(1.0, sz.height()))
             req_w = max(64, min(260, int(round(max(180.0, sz.width() * s)))))
-            pix = self.engine.render_thumbnail(r, req_w, dpr=dpr)
-            it = self.list.item(r)
-            if it is not None and pix is not None and not pix.isNull():
-                card_pm = self._card(pix, page_idx=r)
-                it.setIcon(QIcon(card_pm))
-                self._put_thumb_cache(r, card_pm)
+            if has_async:
+                if self.engine.request_thumbnail_async(r, req_w, dpr=dpr):
+                    self._pending_thumbs.add(r)
             else:
-                self._loaded.add(r)
+                pix = self.engine.render_thumbnail(r, req_w, dpr=dpr)
+                it = self.list.item(r)
+                if it is not None and pix is not None and not pix.isNull():
+                    card_pm = self._card(pix, page_idx=r)
+                    it.setIcon(QIcon(card_pm))
+                    self._put_thumb_cache(r, card_pm)
+                else:
+                    self._loaded.add(r)
 
-        if len(pending) > PUMP_BATCH_SIZE and self.isVisible():
+        if not has_async and len(pending) > PUMP_BATCH_SIZE and self.isVisible():
             self._continue_timer.start(15)

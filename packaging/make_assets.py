@@ -7,6 +7,7 @@ Harici kütüphane yok: yalnızca PyQt5 (QImage/QBuffer) + struct.pack.
 """
 from __future__ import annotations
 
+import io
 import os
 import struct
 import sys
@@ -14,22 +15,36 @@ import sys
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
 
-from PyQt5.QtCore import QBuffer, QByteArray, QIODevice  # noqa: E402
-
-from ui.icons import app_icon_image  # noqa: E402
+try:
+    from PyQt5.QtCore import QBuffer, QByteArray, QIODevice  # noqa: E402
+    from ui.icons import app_icon_image  # noqa: E402
+    _HAS_PYQT5 = True
+except ImportError:
+    _HAS_PYQT5 = False
 
 ICO_SIZES = (16, 32, 48, 256)
 DEB_SIZES = (48, 64, 128, 256, 512)
 
 
 def png_bytes(size: int) -> bytes:
-    img = app_icon_image(size)
-    ba = QByteArray()
-    buf = QBuffer(ba)
-    buf.open(QIODevice.WriteOnly)
-    img.save(buf, "PNG")
-    buf.close()
-    return bytes(ba)
+    if _HAS_PYQT5:
+        img = app_icon_image(size)
+        ba = QByteArray()
+        buf = QBuffer(ba)
+        buf.open(QIODevice.WriteOnly)
+        img.save(buf, "PNG")
+        buf.close()
+        return bytes(ba)
+    base_png = os.path.join(ROOT, "assets", "tahtapdf_512.png")
+    if size == 512 and os.path.isfile(base_png):
+        with open(base_png, "rb") as fh:
+            return fh.read()
+    from PIL import Image
+    with Image.open(base_png) as im:
+        resized = im.convert("RGBA").resize((size, size), Image.LANCZOS)
+        out = io.BytesIO()
+        resized.save(out, format="PNG")
+        return out.getvalue()
 
 
 def build_ico(sizes=ICO_SIZES) -> bytes:

@@ -7,12 +7,13 @@ from __future__ import annotations
 from bisect import bisect_right
 import math
 import os
+import sys
 import threading
 import time
 from typing import Optional
 
-from PyQt5.QtCore import QEvent, QPointF, QRectF, Qt, QTimer, pyqtSignal
-from PyQt5.QtGui import QColor, QFont, QGuiApplication, QPainter, QPainterPath, QPen
+from PyQt5.QtCore import QEvent, QPointF, QRect, QRectF, Qt, QTimer, pyqtSignal
+from PyQt5.QtGui import QColor, QFont, QGuiApplication, QImage, QPainter, QPainterPath, QPen, QPixmap
 from PyQt5.QtWidgets import (QFrame, QHBoxLayout, QLabel, QPushButton, QScrollArea, QScroller,
                              QVBoxLayout, QWidget)
 
@@ -153,7 +154,8 @@ def paint_text_patch(p: QPainter, patch: TextPatch, screen_rect: QRectF, scale: 
 class CanvasView(QWidget):
     LASER_HOLD_MS = 1200      # parmak kalktıktan sonra iz bu kadar kalır
     LASER_FADE_MS = 300       # sonra bu sürede solar
-    PRERENDER_IDLE_MS = 350   # sayfada 350 ms hareketsiz kalınca N+1 ön-hazırlama
+    PRERENDER_IDLE_MS = 120   # sayfada 120 ms hareketsiz kalınca N+1 arka plan ön-hazırlama
+    SCROLL_FRAME_S = 0.024 if sys.platform.startswith("linux") else 0.016  # Linux X11/XWayland bant genişliği koruması (~42 FPS) / Windows 60 FPS
     PAGE_GAP = PAGE_GAP
     SPREAD_GAP = SPREAD_GAP
 
@@ -248,15 +250,27 @@ class CanvasView(QWidget):
 
         self._settle = QTimer(self)
         self._settle.setSingleShot(True)
-        self._settle.setInterval(75)
-        self._settle.timeout.connect(self._refresh)
+        self._settle.setInterval(80)
+        self._settle.timeout.connect(self._on_settle_render)
         self._prerender_timer = QTimer(self)
         self._prerender_timer.setSingleShot(True)
         self._prerender_timer.setInterval(self.PRERENDER_IDLE_MS)
         self._prerender_timer.timeout.connect(self._on_prerender_idle)
+        self._scroll_frame_timer = QTimer(self)
+        self._scroll_frame_timer.setSingleShot(True)
+        self._scroll_frame_timer.timeout.connect(self._flush_scroll_frame)
+        self._scroll_frame_pending = False
+        self._last_scroll_frame_t = 0.0
+        self._display_cache: dict[int, tuple[int, int, int, QPixmap]] = {}
         self._last_dpr = 1.0
+        self._cached_dpr = 0.0
+        self._last_single_wrect: Optional[QRectF] = None
         if hasattr(self.engine, "page_rects_refined"):
             self.engine.page_rects_refined.connect(self._on_page_rects_refined)
+        if hasattr(self.engine, "page_rendered"):
+            self.engine.page_rendered.connect(self._on_engine_page_rendered)
+        if hasattr(self.engine, "document_closed"):
+            self.engine.document_closed.connect(self._display_cache.clear)
 
     MAX_RENDER_DIM = MAX_RENDER_DIM
 
@@ -269,13 +283,23 @@ class CanvasView(QWidget):
     def is_continuous(self) -> bool:
         return self.view_mode == "continuous" and self.focus_rect is None
 
-    def _dpr(self) -> float:
+    def _refresh_dpr(self) -> float:
         w_dpr = float(self.devicePixelRatioF()) if hasattr(self, "devicePixelRatioF") else float(self.devicePixelRatio())
         wh = self.window().windowHandle() if self.window() is not None else None
         s_dpr = float(wh.devicePixelRatio()) if wh is not None else 1.0
         app = QGuiApplication.instance()
         a_dpr = float(app.devicePixelRatio()) if app is not None else 1.0
-        return max(1.0, w_dpr, s_dpr, a_dpr)
+        self._cached_dpr = max(1.0, w_dpr, s_dpr, a_dpr)
+        return self._cached_dpr
+
+    def _dpr(self) -> float:
+        if self._cached_dpr > 0.0:
+            return self._cached_dpr
+        return self._refresh_dpr()
+
+    def showEvent(self, e) -> None:  # noqa: N802
+        super().showEvent(e)
+        self._refresh_dpr()
 
     def _page_rect(self, page_idx: Optional[int] = None) -> QRectF:
         sz = self.engine.get_page_size(self.page if page_idx is None else page_idx)
@@ -393,12 +417,18 @@ class CanvasView(QWidget):
             cur_y += rh + (PAGE_GAP if r_idx < num_rows - 1 else 0.0)
         self._max_pw = max_rw
         self.total_doc_height = cur_y
-        self._layout_sig = (n, round(s, 6), self.two_page, self.cover_page)
+        self._layout_sig = (n, round(s, 6), self.two_page, self.cover_page, getattr(self.engine, "rects_version", 0))
 
     def _ensure_layout(self) -> None:
         if not self.engine.is_open:
             return
-        sig = (self.engine.page_count, round(self.scale, 6), self.two_page, self.cover_page)
+        sig = (
+            self.engine.page_count,
+            round(self.scale, 6),
+            self.two_page,
+            self.cover_page,
+            getattr(self.engine, "rects_version", 0),
+        )
         if len(self.y_offsets) != self.engine.page_count or self._layout_sig != sig:
             self._rebuild_layout()
 
@@ -615,25 +645,49 @@ class CanvasView(QWidget):
         self.page = sp[0]
         self.pageChanged.emit(self.page)
 
-    def set_scroll_y(self, y: float) -> None:
-        """Kesintisiz dikey modda dikey kaydırma konumunu ayarlar ve görünür sayfaları günceller."""
+    def _flush_scroll_frame(self) -> None:
+        self._scroll_frame_pending = False
+        self._last_scroll_frame_t = time.perf_counter()
         if not self.engine.is_open:
             return
-        self._stop_inertia()
+        if self.is_continuous:
+            self._update_active_from_scroll()
+            self.engine.set_viewport_pages(self.visible_pages, self.page)
+        self.update()
+
+    def _request_scroll_frame(self) -> None:
+        """125-500 Hz kaydırma/sürükleme olaylarını tek 16 ms (60 FPS) boyama penceresinde birleştirir."""
+        now = time.perf_counter()
+        elapsed = now - self._last_scroll_frame_t
+        if elapsed >= self.SCROLL_FRAME_S and not self._scroll_frame_timer.isActive():
+            self._flush_scroll_frame()
+            return
+        self._scroll_frame_pending = True
+        if not self._scroll_frame_timer.isActive():
+            rem_ms = max(1, int(round((self.SCROLL_FRAME_S - max(0.0, elapsed)) * 1000.0)))
+            self._scroll_frame_timer.start(rem_ms)
+
+    def set_scroll_y(self, y: float) -> None:
+        """Kesintisiz dikey modda dikey kaydırma konumunu ayarlar ve görünür sayfaları 60 FPS ile günceller."""
+        if not self.engine.is_open:
+            return
+        if self._inertia_timer.isActive():
+            self._inertia_timer.stop()
+            self._vel_y = 0.0
+            self._vel_samples.clear()
         if not self.is_continuous:
             self.off_y = -float(y)
             self._clamp()
-            self.update()
+            self._request_scroll_frame()
             return
         self._ensure_layout()
         self.scroll_y = max(0.0, min(self._max_scroll_y(), float(y)))
         self.off_y = -self.scroll_y
         self._detail = None
         self._update_active_from_scroll()
-        self.engine.set_viewport_pages(self.visible_pages, self.page)
-        self.update()
         self._reset_prerender_timer(start=False)
         self._settle.start()
+        self._request_scroll_frame()
 
     def _dirty(self, r: QRectF, m: float = 4.0) -> None:
         """Dirty-rect: yalnızca değişen kareyi yeniler; PDF görseli yeniden render edilmez."""
@@ -643,6 +697,10 @@ class CanvasView(QWidget):
     def _stop_inertia(self) -> None:
         if self._inertia_timer.isActive():
             self._inertia_timer.stop()
+        if self._scroll_frame_timer.isActive():
+            self._scroll_frame_timer.stop()
+        if self._scroll_frame_pending:
+            self._flush_scroll_frame()
         self._vel_y = 0.0
         self._vel_samples.clear()
 
@@ -658,7 +716,7 @@ class CanvasView(QWidget):
         self._detail = None
         if self.engine.is_open:
             self._apply_fit(align_page=cur_page)
-            self._refresh()
+            self._request_visible_async(bump=True)
         else:
             self.update()
         self.viewModeChanged.emit(mode)
@@ -682,7 +740,7 @@ class CanvasView(QWidget):
                 self.fit_mode = "page"
                 fit_reset = True
             self._apply_fit(align_page=cur_page)
-            self._refresh()
+            self._request_visible_async(bump=True)
         else:
             self.update()
         if fit_reset:
@@ -712,7 +770,7 @@ class CanvasView(QWidget):
             else:
                 self._rebuild_layout()
                 self._clamp()
-            self._refresh()
+            self._request_visible_async(bump=True)
         else:
             self.update()
         self.coverPageChanged.emit(flag)
@@ -721,27 +779,34 @@ class CanvasView(QWidget):
         self.set_cover_page(not self.cover_page)
         return self.cover_page
 
-    def reload(self, page: int = 0) -> None:
+    def reload(self, page: int = 0, sync: bool = True) -> None:
         self._stop_inertia()
+        self._reset_prerender_timer(start=False)
+        self._display_cache.clear()
         self._focus_pix = None
         self.focus_rect = None
         self._detail = None
         self._g = None
         self._stroke = None
         self.y_offsets = []
+        self._layout_sig = None
         if not self.engine.is_open:
             self.update()
             return
         self.page = max(0, min(self.engine.page_count - 1, page))
         self._apply_fit(align_page=self.page)
-        self._refresh()
+        if sync:
+            self._refresh()
+        else:
+            self._request_visible_async(bump=True)
         self.pageChanged.emit(self.page)
 
     def invalidate(self) -> None:
         self._detail = None
+        self._display_cache.clear()
         self.engine.invalidate_cache()
         self._rebuild_layout()
-        self._refresh()
+        self._request_visible_async(bump=True)
 
     def _on_page_rects_refined(self) -> None:
         if not self.engine.is_open:
@@ -776,7 +841,7 @@ class CanvasView(QWidget):
             new_sp = self.spread_pages_for(i)
             if new_sp != old_sp or bottom:
                 self._apply_fit(bottom=bottom)
-        self._refresh()
+        self._request_visible_async(bump=True)
         if changed:
             self.pageChanged.emit(i)
 
@@ -863,10 +928,114 @@ class CanvasView(QWidget):
         self.fit_mode = "width" if self.fit_mode == "page" else "page"
         self._apply_fit(align_page=self.page)
         self._detail = None
-        self._refresh()
+        self._request_visible_async(bump=True)
         self.fitChanged.emit(self.fit_mode)
 
-    # ------------------------------------------------------------ render
+    # ------------------------------------------------------------ render (asenkron & anında ölçekleme)
+    def _schedule_instant_refresh(self) -> None:
+        """Mevcut QPixmap'i <2 ms içinde hedef boyuta çiz; 80 ms sonra arka plan işçisinden keskin render iste."""
+        if not self.engine.is_open:
+            return
+        self._detail = None
+        self._reset_prerender_timer(start=False)
+        self.engine.cancel_async_renders()
+        if self.is_continuous or self.two_page:
+            self.engine.set_viewport_pages(self.visible_pages, self.page)
+        else:
+            self.engine.set_active_page(self.page)
+        self.update()
+        self._settle.start(80)
+
+    def schedule_fit_refresh(self, preserve_scroll: bool = False) -> None:
+        """Panel aç/kapa veya boyut değişimi sonrası UI thread'i bloklamadan anında sığdırıp 80 ms debounce ile keskinleştir."""
+        if not self.engine.is_open:
+            return
+        if self.fit_mode != "custom" and not self.focus_active:
+            self._apply_fit(align_page=self.page, preserve_scroll=preserve_scroll)
+        else:
+            self._rebuild_layout()
+            self._clamp()
+        self._schedule_instant_refresh()
+
+    def _request_visible_async(self, bump: bool = True) -> None:
+        """Görünür sayfaları UI thread'i bloklamadan önbellekten çizer; eksikleri arka plan işçisine gönderir."""
+        if not self.engine.is_open:
+            return
+        self._settle.stop()
+        dpr = self._dpr()
+        if self.focus_rect is not None:
+            self.engine.set_active_page(self.page)
+            self._focus_pix = self.engine.render_clip_pixmap(self.page, self.focus_rect, self.scale, dpr)
+            self.update()
+            return
+        if self.is_continuous or self.two_page:
+            vis = self.visible_pages
+            self.engine.set_viewport_pages(vis, self.page)
+        else:
+            vis = [self.page]
+            self.engine.set_active_page(self.page)
+
+        all_cached = True
+        first_bump = bump
+        for pg in vis:
+            if self.engine.get_cached_pixmap(pg, self.scale, dpr) is None:
+                all_cached = False
+                self.engine.request_page_async(pg, self.scale, dpr, priority=0, bump_generation=first_bump)
+                first_bump = False
+        if not self.is_continuous and not self.two_page and self.focus_rect is None:
+            new_r = self._page_wrect(self.page)
+            old_r = self._last_single_wrect
+            self._last_single_wrect = QRectF(new_r)
+            if old_r is not None and not old_r.isEmpty() and not new_r.isEmpty():
+                dirty_r = old_r.united(new_r).adjusted(-6.0, -6.0, 6.0, 6.0).toAlignedRect()
+                self.update(dirty_r)
+            else:
+                self.update()
+        else:
+            self._last_single_wrect = None
+            self.update()
+        self._reset_prerender_timer(start=all_cached)
+
+    def _on_settle_render(self) -> None:
+        """80 ms debounce sonrası keskin render isteğini tamamen arka plan işçisine gönderir (UI thread = 0 blokaj)."""
+        if not self.engine.is_open:
+            return
+        dpr = self._dpr()
+        if self.focus_rect is not None:
+            self.engine.set_active_page(self.page)
+            self._focus_pix = self.engine.render_clip_pixmap(self.page, self.focus_rect, self.scale, dpr)
+            self.update()
+            return
+        if self.is_continuous or self.two_page:
+            vis = self.visible_pages
+            self.engine.set_viewport_pages(vis, self.page)
+        else:
+            vis = [self.page]
+            self.engine.set_active_page(self.page)
+        pending = False
+        first_bump = True
+        for pg in vis:
+            if self.engine.get_cached_pixmap(pg, self.scale, dpr) is None:
+                pending = True
+                self.engine.request_page_async(pg, self.scale, dpr, priority=0, bump_generation=first_bump)
+                first_bump = False
+        if not pending:
+            self._update_detail()
+            self.update()
+            self._reset_prerender_timer(start=True)
+
+    def _on_engine_page_rendered(self, page_idx: int) -> None:
+        if not self.engine.is_open:
+            return
+        if page_idx in self.visible_pages:
+            if not self.is_continuous and not self.two_page and self.focus_rect is None:
+                pr = self._page_wrect(page_idx).adjusted(-6.0, -6.0, 6.0, 6.0).toAlignedRect()
+                self.update(pr)
+            else:
+                self.update()
+            if page_idx == self.page and not self._settle.isActive():
+                self._reset_prerender_timer(start=True)
+
     def _refresh(self) -> None:
         if not self.engine.is_open:
             return
@@ -893,7 +1062,7 @@ class CanvasView(QWidget):
             self._prerender_timer.start()
 
     def _on_prerender_idle(self) -> None:
-        """Sayfada 350 ms hareketsiz kalınca N+1 sayfasını 4 sayfalık önbellek sınırını aşmadan ön-hazırlar."""
+        """Sayfada 120 ms hareketsiz kalınca N+1 ve N-1 sayfalarını arka plan işçisinde ön-hazırlar."""
         if not self.engine.is_open or self._g is not None or self._pinching or self.focus_rect is not None:
             return
         n = self.engine.page_count
@@ -901,24 +1070,29 @@ class CanvasView(QWidget):
             return
         dpr = self._dpr()
         candidates: list[int] = []
+        low_core = (os.cpu_count() or 4) <= 4
         if self.two_page:
             sp = self.spread_pages_for(self.page)
             nxt_start = (sp[-1] + 1) if sp else (self.page + 1)
+            prv_end = (sp[0] - 1) if sp else (self.page - 1)
             if nxt_start < n:
                 candidates.extend(self.spread_pages_for(nxt_start))
+            if not low_core and prv_end >= 0:
+                candidates.extend(self.spread_pages_for(prv_end))
         else:
-            nxt = self.page + 1
-            if nxt < n:
-                candidates.append(nxt)
+            if self.page + 1 < n:
+                candidates.append(self.page + 1)
+            if not low_core and self.page - 1 >= 0:
+                candidates.append(self.page - 1)
         for pg in candidates:
             if not self.engine.is_open or self._g is not None or self._pinching:
                 return
             self.engine.prerender_page(pg, self.scale, dpr)
 
     def _update_detail(self) -> None:
-        """Önbellek RAM sınırı yüzünden bulanıksa yalnızca görünen bölgeyi clip ile keskin render eder."""
+        """Yalnızca yüksek özel yakınlaştırmada (MAX_RENDER_DIM aşıldığında) görünen bölgeyi clip ile keskinleştirir."""
         self._detail = None
-        if self.focus_rect is not None:
+        if self.focus_rect is not None or self.fit_mode != "custom":
             return
         dpr = self._dpr()
         s = self.scale
@@ -926,7 +1100,9 @@ class CanvasView(QWidget):
         for pg in self.visible_pages:
             pix = self.engine.get_fallback_pixmap(pg)
             r = self._page_wrect(pg)
-            if pix is None or pix.width() >= 0.92 * r.width() * dpr:
+            if pix is None or max(r.width(), r.height()) * dpr <= self.MAX_RENDER_DIM * 1.08:
+                continue
+            if pix.width() >= 0.92 * r.width() * dpr:
                 continue
             vis = QRectF(self.rect()).intersected(r)
             if vis.isEmpty():
@@ -1035,12 +1211,43 @@ class CanvasView(QWidget):
         p.end()
         return img
 
-    # ------------------------------------------------------------ boyama
+    def _get_1to1_display_pixmap(
+        self,
+        pg: int,
+        src_pix: QPixmap,
+        phys_w: int,
+        phys_h: int,
+        dpr: float,
+    ) -> Optional[QPixmap]:
+        """%125 / %150 DPR'da her karede CPU ölçeklemesini önleyen 1:1 fiziksel piksel (Format_RGB32) ekran önbelleği."""
+        if phys_w <= 0 or phys_h <= 0 or src_pix.isNull():
+            return None
+        ck = int(src_pix.cacheKey())
+        if src_pix.width() == phys_w and src_pix.height() == phys_h:
+            if abs(src_pix.devicePixelRatio() - dpr) <= 1e-3:
+                return src_pix
+            cached = self._display_cache.get(pg)
+            if cached is not None and cached[0] == ck and cached[1] == phys_w and cached[2] == phys_h:
+                return cached[3]
+            dp = QPixmap(src_pix)
+            dp.setDevicePixelRatio(dpr)
+            self._display_cache[pg] = (ck, phys_w, phys_h, dp)
+            return dp
+        if phys_w * phys_h > 6_000_000:
+            return None
+        cached = self._display_cache.get(pg)
+        if cached is not None and cached[0] == ck and cached[1] == phys_w and cached[2] == phys_h:
+            return cached[3]
+        dp = src_pix.scaled(phys_w, phys_h, Qt.IgnoreAspectRatio, Qt.FastTransformation)
+        dp.setDevicePixelRatio(dpr)
+        self._display_cache[pg] = (ck, phys_w, phys_h, dp)
+        return dp
     def paintEvent(self, e) -> None:  # noqa: N802
         p = QPainter(self)
-        ev_rect = QRectF(e.rect())
-        p.fillRect(e.rect(), BG)
+        er = e.rect()
+        ev_rect = QRectF(er)
         if not self.engine.is_open:
+            p.fillRect(er, BG)
             p.setPen(QColor("#E2E8F0"))
             f = QFont(self.font())
             f.setPixelSize(26)
@@ -1061,26 +1268,75 @@ class CanvasView(QWidget):
         else:
             pages_to_draw = self.visible_pages
 
+        if len(pages_to_draw) == 1:
+            single_r = self._page_wrect(pages_to_draw[0])
+            ri = single_r.toAlignedRect().adjusted(1, 1, -1, -1).intersected(er)
+            if ri.isEmpty():
+                p.fillRect(er, BG)
+            else:
+                if ri.top() > er.top():
+                    p.fillRect(er.left(), er.top(), er.width(), ri.top() - er.top(), BG)
+                if ri.bottom() < er.bottom():
+                    p.fillRect(er.left(), ri.bottom() + 1, er.width(), er.bottom() - ri.bottom(), BG)
+                if ri.left() > er.left():
+                    p.fillRect(er.left(), ri.top(), ri.left() - er.left(), ri.height(), BG)
+                if ri.right() < er.right():
+                    p.fillRect(ri.right() + 1, ri.top(), er.right() - ri.right(), ri.height(), BG)
+        else:
+            p.fillRect(er, BG)
+
+        if len(self._display_cache) > 4:
+            keep = set(pages_to_draw)
+            for k in list(self._display_cache.keys()):
+                if k not in keep:
+                    self._display_cache.pop(k, None)
+
+        ev_px0 = int(math.floor(er.left() * dpr))
+        ev_py0 = int(math.floor(er.top() * dpr))
+        ev_px1 = int(math.ceil((er.left() + er.width()) * dpr))
+        ev_py1 = int(math.ceil((er.top() + er.height()) * dpr))
+        ev_phys = QRect(ev_px0, ev_py0, max(1, ev_px1 - ev_px0), max(1, ev_py1 - ev_py0))
+
         drawn_rects: dict[int, QRectF] = {}
         for pg in pages_to_draw:
             r = self._page_wrect(pg)
             if not r.intersects(ev_rect):
                 continue
             drawn_rects[pg] = r
-            if self.focus_rect is None:
-                p.setPen(Qt.NoPen)
-                p.setBrush(QColor(15, 23, 42, 62))
-                p.drawRect(r.translated(0.0, 2.0).adjusted(-1.5, 0.0, 2.5, 3.0))
+            is_exact_hit = False
             if self.focus_rect is not None:
                 pix = self._focus_pix
             else:
-                pix = self.engine.get_fallback_pixmap(pg)
-                if pix is None:
-                    pix = self.engine.get_page_pixmap(pg, self.scale, dpr)
+                pix = self.engine.get_cached_pixmap(pg, self.scale, dpr)
+                if pix is not None:
+                    is_exact_hit = True
+                else:
+                    pix = self.engine.get_fallback_pixmap(pg)
+                    if not self._settle.isActive():
+                        self.engine.request_page_async(pg, self.scale, dpr, priority=0)
             if pix is not None:
-                stretched = abs(pix.width() - r.width() * dpr) > 1.5
-                p.setRenderHint(QPainter.SmoothPixmapTransform, stretched)
-                p.drawPixmap(r, pix, QRectF(0, 0, pix.width(), pix.height()))
+                p.setRenderHint(QPainter.SmoothPixmapTransform, False)
+                px = int(round(r.left() * dpr))
+                py = int(round(r.top() * dpr))
+                pw = max(1, int(round(r.width() * dpr)))
+                ph = max(1, int(round(r.height() * dpr)))
+                disp = (
+                    self._get_1to1_display_pixmap(pg, pix, pw, ph, dpr)
+                    if (is_exact_hit and self.focus_rect is None)
+                    else None
+                )
+                if disp is not None:
+                    vis_p = QRect(px, py, pw, ph).intersected(ev_phys)
+                    if not vis_p.isEmpty():
+                        sx = vis_p.x() - px
+                        sy = vis_p.y() - py
+                        p.drawPixmap(
+                            QPointF(vis_p.x() / dpr, vis_p.y() / dpr),
+                            disp,
+                            QRectF(sx, sy, vis_p.width(), vis_p.height()),
+                        )
+                else:
+                    p.drawPixmap(r, pix, QRectF(0, 0, pix.width(), pix.height()))
             else:
                 p.fillRect(r, Qt.white)
 
@@ -1237,9 +1493,9 @@ class CanvasView(QWidget):
         else:
             self.off_y += dy
             self._clamp()
-            self.update()
             self._reset_prerender_timer(start=False)
             self._settle.start()
+            self._request_scroll_frame()
 
     # ------------------------------------------------------------ giriş: dokunmatik
     def event(self, e) -> bool:  # noqa: N802
@@ -1322,9 +1578,10 @@ class CanvasView(QWidget):
         self._apply_zoom_anchor(c, apg, apt.x(), apt.y())
         self.fit_mode = "custom"
         self._detail = None
-        self.update()
         self._reset_prerender_timer(start=False)
-        self._settle.start()
+        self.engine.cancel_async_renders()
+        self.update()
+        self._settle.start(80)
         self.fitChanged.emit("custom")
 
     def zoom_in(self, factor: float = 1.20) -> None:
@@ -1463,8 +1720,7 @@ class CanvasView(QWidget):
                 self._clamp()
                 self._record_velocity(p.y())
                 self._update_active_from_scroll()
-                self.engine.set_viewport_pages(self.visible_pages, self.page)
-                self.update()
+                self._request_scroll_frame()
                 return
             rx = self._o0[0] + p.x() - self._p0.x()
             ry = self._o0[1] + p.y() - self._p0.y()
@@ -1472,7 +1728,7 @@ class CanvasView(QWidget):
             self._clamp()
             _, sh = self._active_spread_size_px()
             self._over = ry - self.off_y if sh > self.height() + 1 else 0.0
-            self.update()
+            self._request_scroll_frame()
         elif g == "laser":
             self._laser_move(p)
         elif g == "pen" and self._stroke is not None and self._stroke.pen_type in SHAPE_TYPES:
@@ -1518,6 +1774,10 @@ class CanvasView(QWidget):
 
     def _release(self, p: QPointF) -> None:
         g, self._g = self._g, None
+        if self._scroll_frame_timer.isActive():
+            self._scroll_frame_timer.stop()
+        if self._scroll_frame_pending:
+            self._flush_scroll_frame()
         self._reset_prerender_timer(start=True)
         if g == "laser":
             self._laser_end()
@@ -1683,11 +1943,12 @@ class CanvasView(QWidget):
         self.fit_mode = mode
         self._apply_fit(align_page=self.page)
         self._detail = None
-        self._refresh()
+        self._request_visible_async(bump=True)
         self.fitChanged.emit(mode)
 
     def resizeEvent(self, e) -> None:  # noqa: N802
         super().resizeEvent(e)
+        self._refresh_dpr()
         if not self.engine.is_open:
             return
         cur_pg = self.page
@@ -1706,9 +1967,10 @@ class CanvasView(QWidget):
                 self.scroll_y = self.y_offsets[cur_pg] + rel_y * self._page_h_px[cur_pg]
             self._clamp()
         self._detail = None
-        self.update()
         self._reset_prerender_timer(start=False)
-        self._settle.start()
+        self.engine.cancel_async_renders()
+        self.update()
+        self._settle.start(80)
 
 
 class WelcomePanel(QWidget):

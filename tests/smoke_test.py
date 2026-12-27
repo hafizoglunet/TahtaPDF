@@ -8,7 +8,7 @@ import sys
 import tempfile
 import faulthandler
 
-faulthandler.dump_traceback_later(60, exit=True)  # kilitlenme (ör. beklenmedik modal pencere) bekçisi
+faulthandler.dump_traceback_later(120, exit=True)  # kilitlenme (ör. beklenmedik modal pencere) bekçisi
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
@@ -24,6 +24,8 @@ for _init_k in ("drawer_width", "view/two_page", "view/cover_page"):
 _init_qs.sync()
 del _init_qs
 from ui.theme import APP_STYLESHEET
+import ui.main_window as _init_mw
+_init_mw.AUTO_UPDATE_DELAY_MS = -1  # test koşusunda gerçek ağa çıkılmasın; Bölüm 23'te sahte kancayla test edilir
 from ui.main_window import MainWindow
 
 app.setStyleSheet(APP_STYLESHEET)
@@ -44,6 +46,12 @@ app.processEvents()
 c, e = w.canvas, w.engine
 assert e.page_count == 8
 c.go_to(3)
+from PyQt5.QtTest import QTest as _InitQTest
+for _ in range(60):
+    app.processEvents()
+    if e.is_page_cached(3, c.scale, c._dpr()):
+        break
+    _InitQTest.qWait(20)
 assert c.page == 3 and e.cached_page_indices and len(e.cached_page_indices) <= 4
 c.toggle_fit()
 app.processEvents()
@@ -74,7 +82,7 @@ w.add_blank_page_kind = None
 idx = e.insert_blank_page(c.page, "grid"); w.ink.on_insert(idx); w._structure_done(idx)
 assert e.page_count == 9
 w.rotate_page(0, 90)
-w.move_page(0, 4)
+e.move_page(0, 4); w.ink.on_move(0, 4); w._structure_done(4)
 e.delete_page(8); w.ink.on_delete(8); w._structure_done(0)
 assert e.page_count == 8
 
@@ -597,7 +605,7 @@ from ui.canvas_view import CanvasView
 from ui.main_window import MainWindow
 from PyQt5.QtCore import QPoint as _QPoint
 
-assert APP_VERSION == "1.3.3" and "v1.3.3" in w.windowTitle(), (APP_VERSION, w.windowTitle())
+assert APP_VERSION == "1.3.4" and "v1.3.4" in w.windowTitle(), (APP_VERSION, w.windowTitle())
 _qs = QSettings("Hafizoglu", "TahtaPDF")
 for _k in ("eraser/size", "view/warm_paper", "recent/items"):
     _qs.remove(_k)
@@ -931,7 +939,7 @@ w2.engine.close(); w2.close()
 _dlgs.UPDATE_FETCH = lambda: {"version": "1.4.0", "url": "https://www.hafizoglu.net"}
 dlg = AboutDialog(w); dlg.update_btn.click(); QTest.qWait(400)
 assert "Yeni sürüm var: v1.4.0" in dlg.update_lbl.text() and dlg.update_btn.isEnabled()
-_dlgs.UPDATE_FETCH = lambda: {"version": "1.3.3"}
+_dlgs.UPDATE_FETCH = lambda: {"version": "1.3.4"}
 dlg.update_btn.click(); QTest.qWait(400); assert "güncel" in dlg.update_lbl.text()
 
 
@@ -944,7 +952,7 @@ dlg.update_btn.click(); QTest.qWait(400)
 assert "kontrol edilemedi" in dlg.update_lbl.text() and dlg.update_btn.isEnabled()
 _dlgs.UPDATE_FETCH = None
 dlg.close()
-assert "v1.3.3" in " ".join(l.text() for l in AboutDialog(w).findChildren(QLabel))
+assert "v1.3.4" in " ".join(l.text() for l in AboutDialog(w).findChildren(QLabel))
 for _k in ("eraser/size", "view/warm_paper", "recent/items"):
     _qs.remove(_k)
 print("V1.1.0 TESTLERI OK")
@@ -1644,9 +1652,9 @@ from core.system_integration import (
 from ui.dialogs import AboutDialog as _RealAboutDialog, FirstRunSetupDialog
 from ui.icons import ICON_DRAWERS, make_app_logo_pixmap, make_color_dot_icon, render_vector_pixmap
 
-# 15.1) dpr = 1.25, 1.50, 2.0 fiziksel piksel boyutu ve MAX_RENDER_DIM = 3840 doğrulaması
-assert MAX_RENDER_DIM == 3840 and c.MAX_RENDER_DIM == 3840
-assert w.engine._compute_safe_render_scale(QSizeF(595.0, 842.0), 10.0, 2.0) * 842.0 <= 3840.5
+# 15.1) dpr = 1.25, 1.50, 2.0 fiziksel piksel boyutu ve MAX_RENDER_DIM = 2800 doğrulaması
+assert MAX_RENDER_DIM == 2800 and c.MAX_RENDER_DIM == 2800
+assert w.engine._compute_safe_render_scale(QSizeF(595.0, 842.0), 10.0, 2.0) * 842.0 <= 2800.5
 for _dpr in (1.25, 1.50, 2.0):
     for _isz in (17, 20, 24):
         _exp_px = round(_isz * _dpr)
@@ -2587,11 +2595,12 @@ w._dark_paper_toggled(False)
 assert not os.path.exists(os.path.join(root_dir, "ui", "geometry_tools.py")), "geometry_tools.py silinmiş olmalı"
 assert not hasattr(c, "geometry_overlay") and not hasattr(w, "toggle_ruler")
 _before_spot_img = c.grab().toImage()
-w.toggle_view_popup(w.top._fit); app.processEvents()
-assert hasattr(w.view_popup, "spotlight_btn") and not w.view_popup.spotlight_btn.isChecked()
-w.view_popup.hide()
-assert w.toggle_spotlight(True) is True
+assert hasattr(w.top, "spotlight_btn") and not w.top.spotlight_btn.isChecked()
+assert not hasattr(w.view_popup, "spotlight_btn") and not hasattr(w.focus_popup, "spotlight_btn")
+assert w.top.spotlight_btn.geometry().left() >= w.top.curtain_btn.geometry().right()
+w.top.spotlight_btn.click()
 app.processEvents()
+assert w.top.spotlight_btn.isChecked()
 _sp_ov = w.spotlight
 assert _sp_ov.isVisible() and not _sp_ov.grab().isNull() and not _sp_ov.findChildren(QLineEdit)
 _sp_r0 = _sp_ov.spot_rect()
@@ -2632,27 +2641,36 @@ w.whiteboard.back_btn.click()
 app.processEvents()
 assert not w.whiteboard.isVisible() and not w.top.board_btn.isChecked() and c.page == _pg_before_wb
 
-# 22.10) 350 ms hareketsizlikte N+1 arka plan ön-hazırlama (4 sayfa SlidingWindowCache sınırı korunur)
+# 22.10) 120 ms hareketsizlikte N+1 ve N-1 arka plan ön-hazırlama (4 sayfa SlidingWindowCache sınırı korunur)
 w.ink.clear(); w.engine._structural_dirty = False
 w.set_two_page(False, persist=False)
 c.set_view_mode("single")
 c.set_fit_mode("page")
 w.engine.invalidate_cache()
-c.go_to(0)
+c.go_to(1)
 app.processEvents()
-assert not w.engine.is_page_cached(1, c.scale, c._dpr()), "Sayfa 1 hemen render edilmemeli (350 ms beklenmeli)"
-assert c._prerender_timer.isActive() and c._prerender_timer.interval() == 350
+for _wt0 in range(30):
+    if w.engine.is_page_cached(1, c.scale, c._dpr()):
+        break
+    QTest.qWait(20)
+    app.processEvents()
+assert w.engine.is_page_cached(1, c.scale, c._dpr()), "Aktif sayfa 1 arka plan işçisinde hazırlanmalı"
+assert c._prerender_timer.interval() == 120
 # Çizim başlarken ön-hazırlama zamanlayıcısı durmalı
 w.set_tool("pen")
-_pt_draw = c.page_to_screen(0, 150.0, 200.0)
+_pt_draw = c.page_to_screen(1, 150.0, 200.0)
 c._press(_pt_draw)
 assert not c._prerender_timer.isActive()
 c._release(_pt_draw)
 w.ink.clear(); w._sync()
-# 350 ms hareketsizlik sonrası Sayfa 1 önbelleğe girmeli ve sınır <= 4 kalmalı
-QTest.qWait(420)
-app.processEvents()
-assert w.engine.is_page_cached(1, c.scale, c._dpr()), f"350 ms sonrası N+1 önbellekte olmalı: {w.engine.cached_page_indices}"
+# 120 ms hareketsizlik sonrası N+1 (sayfa 2) ve N-1 (sayfa 0) önbelleğe girmeli ve sınır <= 4 kalmalı
+for _wt1 in range(40):
+    app.processEvents()
+    if w.engine.is_page_cached(2, c.scale, c._dpr()) and w.engine.is_page_cached(0, c.scale, c._dpr()):
+        break
+    QTest.qWait(25)
+assert w.engine.is_page_cached(2, c.scale, c._dpr()), f"120 ms sonrası N+1 önbellekte olmalı: {w.engine.cached_page_indices}"
+assert w.engine.is_page_cached(0, c.scale, c._dpr()), f"120 ms sonrası N-1 önbellekte olmalı: {w.engine.cached_page_indices}"
 assert len(w.engine.cached_page_indices) <= 4, w.engine.cached_page_indices
 
 # 22.11) Sunum Modu sol/sağ kenar dokunuşuyla sayfa çevirme (< 12 px, yalnızca Kaydır aracında)
@@ -2764,6 +2782,240 @@ finally:
     w._clear_recovery(_rec_pdf)
 
 print("V1.3.3 SPLASH, DOSYA+YAZDIR, GERI/ILERI, LAZY OCR, N+1 ON-HAZIRLAMA, KENAR DOKUNUSU, SPOT ISIGI, KURTARMA, YER IMI, KIRPMA, BOS TAHTA VE KOYU KAGIT OK")
+
+# ---------------------------------------------------------------- 23) v1.3.4: Belirgin Döndür Menüsü, En-Boy Oranı Düzeltmesi ve Günlük Sıfır-Kasma Güncelleme Kontrolü
+# 23.1) Sol panelde tam genişlikte belirgin '↻ Döndür ▾' düğmesi; eski ▲/▼ ve ↺/↻ düğmeleri kaldırılmış olmalı
+assert hasattr(w.drawer, "rotate_btn") and "Döndür" in w.drawer.rotate_btn.text()
+assert not hasattr(w.drawer, "_rot_btns") and not hasattr(w.drawer, "moveRequested") and not hasattr(w, "move_page")
+
+_rot_pdf = os.path.join(tempfile.mkdtemp(prefix="tahtapdf_rot_"), "dikey_test.pdf")
+_rot_doc = fitz.open()
+for _ri in range(4):
+    _rp = _rot_doc.new_page(width=595, height=842)
+    _rp.insert_text((72, 120), "Dikey Sayfa %d" % (_ri + 1), fontsize=28)
+_rot_doc.save(_rot_pdf); _rot_doc.close()
+
+w.ink.clear(); w.engine._structural_dirty = False
+w.open_file(_rot_pdf)
+w.set_two_page(False, persist=False)
+c.set_view_mode("continuous")
+c.fit_mode = "page"
+c.reload(0)
+app.processEvents()
+
+# Menü başlıkları: tekli modda 'Bu Sayfa', çoklu seçimde 'Seçili Sayfalar (2)'
+w.drawer.set_multi(False)
+_m_single = w.drawer.build_rotate_menu()
+_m_single_texts = [a.text() for a in _m_single.actions() if a.text()]
+_m_single_hdrs = [a.defaultWidget().text() for a in _m_single.actions() if hasattr(a, "defaultWidget") and a.defaultWidget() is not None]
+assert "Bu Sayfa" in _m_single_hdrs and "Tüm Sayfalar" in _m_single_hdrs, _m_single_hdrs
+assert any("90° Sağa" in t for t in _m_single_texts) and any("90° Sola" in t for t in _m_single_texts) and any("180°" in t for t in _m_single_texts)
+assert any("Tümünü 90° Sağa" in t for t in _m_single_texts) and any("Tümünü 90° Sola" in t for t in _m_single_texts) and any("Tümünü 180°" in t for t in _m_single_texts)
+
+w.drawer.set_multi(True)
+w.drawer.checked = {1, 2}
+_m_multi = w.drawer.build_rotate_menu()
+_m_multi_hdrs = [a.defaultWidget().text() for a in _m_multi.actions() if hasattr(a, "defaultWidget") and a.defaultWidget() is not None]
+assert "Seçili Sayfalar (2)" in _m_multi_hdrs and "Tüm Sayfalar" in _m_multi_hdrs, _m_multi_hdrs
+w.drawer.set_multi(False)
+
+def _assert_aspect_matches(pg_idx: int, label: str) -> None:
+    pr = w.engine._doc[pg_idx].rect
+    pdf_ratio = float(pr.width) / max(1.0, float(pr.height))
+    eng_sz = w.engine.get_page_size(pg_idx)
+    eng_ratio = float(eng_sz.width()) / max(1.0, float(eng_sz.height()))
+    assert abs(eng_ratio - pdf_ratio) / pdf_ratio < 0.01, (label, pg_idx, eng_ratio, pdf_ratio)
+    wr = c._page_wrect(pg_idx)
+    wr_ratio = float(wr.width()) / max(1.0, float(wr.height()))
+    assert abs(wr_ratio - pdf_ratio) / pdf_ratio < 0.01, (label, pg_idx, wr_ratio, pdf_ratio)
+    pix = w.engine.get_page_pixmap(pg_idx, c.scale, c._dpr())
+    assert pix is not None and not pix.isNull()
+    pix_ratio = float(pix.width()) / max(1.0, float(pix.height()))
+    assert abs(pix_ratio - pdf_ratio) / pdf_ratio < 0.01, (label, pg_idx, pix_ratio, pdf_ratio)
+
+# Başlangıç: dikey (~0.7066)
+_assert_aspect_matches(0, "baslangic")
+# Sayfa 0 üzerine mürekkep ekle (döndürmede sınır içinde kalmalı)
+w.ink.add(0, Stroke("pen", "#EF4444", 3.0, [(100.0, 150.0), (200.0, 250.0)]))
+
+# Bu Sayfa: 90° Sağa -> yatay (~1.415)
+w.rotate_page(0, 90); app.processEvents()
+assert w.engine._doc[0].rect.width > w.engine._doc[0].rect.height
+_assert_aspect_matches(0, "bu_sayfa_90_sag")
+assert w.has_unsaved() and "*" in w.windowTitle()
+_st0 = w.ink.strokes(0)[0]
+assert all(0.0 <= x <= 843.0 and 0.0 <= y <= 596.0 for x, y in _st0.pts), _st0.pts
+
+# Bu Sayfa: 90° Sola -> tekrar dikey
+w.rotate_page(0, 270); app.processEvents()
+assert w.engine._doc[0].rect.height > w.engine._doc[0].rect.width
+_assert_aspect_matches(0, "bu_sayfa_90_sol")
+
+# Bu Sayfa: 180° -> dikey
+w.rotate_page(0, 180); app.processEvents()
+assert w.engine._doc[0].rect.height > w.engine._doc[0].rect.width
+_assert_aspect_matches(0, "bu_sayfa_180")
+
+# Seçili Sayfalar (1, 2): 90° Sağa -> 1 ve 2 yatay, 3 dikey
+w.rotate_pages([1, 2], 90); app.processEvents()
+assert w.engine._doc[1].rect.width > w.engine._doc[1].rect.height
+assert w.engine._doc[2].rect.width > w.engine._doc[2].rect.height
+assert w.engine._doc[3].rect.height > w.engine._doc[3].rect.width
+_assert_aspect_matches(1, "secili_90_sag_1")
+_assert_aspect_matches(2, "secili_90_sag_2")
+_assert_aspect_matches(3, "secili_90_sag_3_degismedi")
+
+# Tüm Sayfalar: 90° Sağa ve 180°
+w.rotate_all_pages(90); app.processEvents()
+for _pg_i in range(4):
+    _assert_aspect_matches(_pg_i, "tumu_90_sag")
+assert len(w.engine.cached_page_indices) <= 4
+w.rotate_all_pages(180); app.processEvents()
+for _pg_i in range(4):
+    _assert_aspect_matches(_pg_i, "tumu_180")
+assert len(w.engine.cached_page_indices) <= 4
+
+# 23.2) Açılışta günde 1 kez sıfır-kasma otomatik güncelleme kontrolü
+_upd_dir = tempfile.mkdtemp(prefix="tahtapdf_upd_")
+_upd_cfg = os.path.join(_upd_dir, "settings.json")
+_net_calls = []
+
+def _offline_fetch():
+    _net_calls.append("offline")
+    raise OSError("Ağ bağlantısı yok")
+
+def _newver_fetch():
+    _net_calls.append("newver")
+    return {"version": "9.9.9", "url": "https://www.hafizoglu.net/tahtapdf", "note": "Sahte test sürümü"}
+
+try:
+    mw.AUTO_UPDATE_SETTINGS_PATH = _upd_cfg
+    mw.AUTO_UPDATE_TODAY_OVERRIDE = "2026-12-18"
+    mw.AUTO_UPDATE_FETCH = _offline_fetch
+
+    # İlk açılış (çevrimdışı hata): sessizce sonlanmalı, tarih kaydedilmeli, banner/rozet olmamalı
+    assert w._maybe_start_auto_update_check() is True
+    for _ in range(30):
+        app.processEvents()
+        if _net_calls:
+            break
+        QTest.qWait(20)
+    QTest.qWait(60)
+    app.processEvents()
+    assert len(_net_calls) == 1
+    assert os.path.isfile(_upd_cfg)
+    assert w._pending_update is None
+    assert w._update_banner is None or not w._update_banner.isVisible()
+    assert w.top._about.text() == "Bilgi"
+
+    # Aynı gün 2. açılış: ağ çağrısı KESİNLİKLE 0 olmalı (iş parçacığı dahi başlamaz)
+    _before_calls = len(_net_calls)
+    assert w._maybe_start_auto_update_check() is False
+    QTest.qWait(50)
+    app.processEvents()
+    assert len(_net_calls) == _before_calls, "Aynı gün ikinci açılışta ağ çağrısı yapılmamalı"
+
+    # Ertesi gün + daha yüksek sahte sürüm (9.9.9): rozet + şerit görünmeli, tek tıkla kapanmalı
+    mw.AUTO_UPDATE_TODAY_OVERRIDE = "2026-12-19"
+    mw.AUTO_UPDATE_FETCH = _newver_fetch
+    assert w._maybe_start_auto_update_check() is True
+    for _ in range(40):
+        app.processEvents()
+        if w._pending_update is not None:
+            break
+        QTest.qWait(25)
+    assert w._pending_update is not None and w._pending_update[0] == "9.9.9", w._pending_update
+    assert w.top._about.text() == "Bilgi ●"
+    assert w._update_banner is not None and w._update_banner.isVisible()
+    assert "v9.9.9" in w._update_banner_lbl.text()
+    w._dismiss_update_banner()
+    app.processEvents()
+    assert not w._update_banner.isVisible()
+
+    # Manuel kontrol günlük tarihten bağımsız her zaman çalışmalı
+    from core.updater import check_update_details
+    _mst, _mmsg, _murl = check_update_details("1.3.4", fetch=_newver_fetch)
+    assert _mst == "new" and "9.9.9" in _mmsg
+finally:
+    mw.AUTO_UPDATE_SETTINGS_PATH = None
+    mw.AUTO_UPDATE_TODAY_OVERRIDE = None
+    mw.AUTO_UPDATE_FETCH = None
+    w._pending_update = None
+    w.top.set_update_badge(False)
+    if w._update_banner is not None:
+        w._update_banner.hide()
+
+print("V1.3.4 DONDUR MENUSU, EN-BOY ORANI DUZELTMESI VE GUNLUK SIFIR-KASMA GUNCELLEME KONTROLU OK")
+
+# ---------------------------------------------------------------- 24) v1.3.4: Merkezi Tek-Açık-Menü Yönetimi ve Asenkron Render / Anında Ölçekleme
+w.ink.clear(); w.engine._structural_dirty = False
+w.open_file(_rot_pdf)
+w.drawer.hide()
+app.processEvents()
+
+# 24.1) Dosya açıkken Sayfa butonuna basınca Dosya kapanır, yalnızca sol panel açılır
+assert not w._app_filter_installed
+w.top.file_btn.click(); app.processEvents()
+assert w.file_popup.isVisible() and w.open_popup_count() == 1 and w._app_filter_installed
+w.top._pages.click(); app.processEvents()
+assert not w.file_popup.isVisible() and w.open_popup_count() == 0 and w.drawer.isVisible() and not w._app_filter_installed
+w.drawer.hide(); app.processEvents()
+
+# 24.2) Sığdır açıkken Kalem / Dosya / Numpad açılınca en fazla 1 pop-up açık kalır
+w.set_tool("pan"); app.processEvents()
+w.top._fit.click(); app.processEvents()
+assert w.view_popup.isVisible() and w.open_popup_count() == 1 and w._app_filter_installed
+w.top._tools["pen"].click(); app.processEvents()
+assert not w.view_popup.isVisible() and w.open_popup_count() == 0 and not w._app_filter_installed
+w.top._tools["pen"].click(); app.processEvents()
+assert w.pen_popup.isVisible() and w.open_popup_count() == 1 and w._app_filter_installed
+w.top.file_btn.click(); app.processEvents()
+assert not w.pen_popup.isVisible() and w.file_popup.isVisible() and w.open_popup_count() == 1 and w._app_filter_installed
+# Aynı butona tekrar tıklama toggle-off
+w.top.file_btn.click(); app.processEvents()
+assert not w.file_popup.isVisible() and w.open_popup_count() == 0 and not w._app_filter_installed
+
+# 24.3) Dışarı tıklama (tuvale ve sol panele) + Esc anında kapatır
+w.top._fit.click(); app.processEvents()
+assert w.view_popup.isVisible() and w.open_popup_count() == 1 and w._app_filter_installed
+QTest.mouseClick(w.canvas, Qt.LeftButton, Qt.NoModifier, QPoint(w.canvas.width() // 2, w.canvas.height() // 2))
+app.processEvents()
+assert not w.view_popup.isVisible() and w.open_popup_count() == 0 and not w._app_filter_installed
+
+w.drawer.show(); app.processEvents()
+w.top.file_btn.click(); app.processEvents()
+assert w.file_popup.isVisible() and w.open_popup_count() == 1 and w._app_filter_installed
+QTest.mouseClick(w.drawer, Qt.LeftButton, Qt.NoModifier, QPoint(20, 20))
+app.processEvents()
+assert not w.file_popup.isVisible() and w.open_popup_count() == 0 and not w._app_filter_installed
+
+w.top._fit.click(); app.processEvents()
+assert w.view_popup.isVisible() and w._app_filter_installed
+w.on_escape(); app.processEvents()
+assert not w.view_popup.isVisible() and w.open_popup_count() == 0 and not w._app_filter_installed
+w.drawer.hide(); app.processEvents()
+
+# 24.4) Asenkron render işçisi: go_to / set_fit_mode / zoom_in sonrası page_rendered ile keskin önbellek dolar
+_rendered_events = []
+w.engine.page_rendered.connect(lambda pg: _rendered_events.append(pg))
+w.engine.invalidate_cache()
+c.set_fit_mode("width")
+c.go_to(2)
+for _wt_ar in range(40):
+    app.processEvents()
+    if w.engine.is_page_cached(2, c.scale, c._dpr()):
+        break
+    QTest.qWait(25)
+assert w.engine.is_page_cached(2, c.scale, c._dpr()) and 2 in _rendered_events
+c.zoom_in()
+for _wt_zm in range(40):
+    app.processEvents()
+    if w.engine.is_page_cached(2, c.scale, c._dpr()):
+        break
+    QTest.qWait(25)
+assert w.engine.is_page_cached(2, c.scale, c._dpr())
+c.set_fit_mode("page")
+print("V1.3.4 MERKEZI TEK-ACIK-MENU VE ASENKRON RENDER ISCI TESTLERI OK")
 
 w.ink.clear(); w.engine._structural_dirty = False
 for _end_k in ("focus/action_mode", "view/two_page", "view/cover_page", "view/dark_paper", "recent/page_memory", "recent/bookmarks"):

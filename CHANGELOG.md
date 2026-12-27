@@ -2,6 +2,15 @@
 
 Biçim: [Keep a Changelog](https://keepachangelog.com/tr-TR/1.1.0/) · Sürümleme: [SemVer](https://semver.org/lang/tr/)
 
+## [1.3.4] — 2026-12-18
+
+### Eklendi
+- **Belirgin `↻ Döndür ▾` Düğmesi ve Dokunmatik Döndürme Menüsü:** Sol `Sayfalar` panelindeki küçük etiketsiz döndürme simgeleri kaldırılarak kontrastlı **`↻ Döndür ▾`** düğmesi eklendi. Açılır menüde **Bu Sayfa** *(çoklu seçimde "Seçili Sayfalar (N)")* ve **Tüm Sayfalar** bölümleri altında `90° Sağa`, `90° Sola` ve `180°` döndürme seçenekleri sunulur.
+- **Açılışta Günde 1 Kez Sıfır-Kasma Otomatik Güncelleme Kontrolü:** Ana pencere açıldıktan 3500 ms sonra arka plan iş parçacığında (`daemon=True`, `timeout=3 sn`) günde en fazla 1 kez (`~/.config/tahtapdf/settings.json` -> `last_update_check_date`) `tahtapdf.json` kontrolü yapılır. Çevrimdışı tahtalarda tamamen sessizce sonlanır; yalnızca yeni sürüm bulunduğunda **Bilgi** düğmesinde rozet ve dersi bölmeyen tek tıkla kapatılabilir bildirim şeridi gösterilir.
+
+### Düzeltildi
+- **Döndürme Sonrası En-Boy Oranı Bozulması:** `FitzCompat.fast_page_size()` ve `PdfEngine` sayfa boyutu önbelleğinin döndürme (`set_rotation`) sonrası eski dikey/yatay ölçüleri koruması giderildi; tek sayfa, çoklu seçim ve tüm sayfaları döndürme işlemlerinde `page.rect` ölçüleri, `SlidingWindowCache` / `N+1` önbelleği ve `Sığdır` ölçeği yeni en-boy oranına göre anında güncellenir.
+
 ## [1.3.3] — 2026-12-17
 
 ### Eklendi

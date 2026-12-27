@@ -123,6 +123,7 @@ class TopBar(QFrame):
     presentClicked = pyqtSignal()
     aboutClicked = pyqtSignal()
     curtainClicked = pyqtSignal()
+    spotlightClicked = pyqtSignal()
 
     def __init__(self, parent: Optional[QWidget] = None) -> None:
         super().__init__(parent)
@@ -135,6 +136,7 @@ class TopBar(QFrame):
         self._dividers: list[QFrame] = []
         self._compact = False
         self._tier = ""
+        self._last_qss = ""
         self._icon_px = 20
         self._last_dpr = 1.0
         self._hl_hex = "#FACC15"
@@ -234,6 +236,10 @@ class TopBar(QFrame):
             checkable=True, role="tool", tip="Boş Tahta (Beyaz / Yeşil / Kareli) — PDF'ten çıkmadan",
         )
         self.curtain_btn = self._btn(lay, "Perde", "curtain", self.curtainClicked, checkable=True, role="tool")
+        self.spotlight_btn = self._btn(
+            lay, "Spot", "spotlight", self.spotlightClicked,
+            checkable=True, role="tool", tip="Spot Işığı (Fener) — Odak aydınlatma",
+        )
         lay.addStretch(1)
         # 4) Sunum & Bilgi
         self._sep(lay)
@@ -241,6 +247,8 @@ class TopBar(QFrame):
                                   tip="Sunum (F5)", primary_keep_text=True)
         self._present.setObjectName("PresentBtn")
         self._about = self._btn(lay, "Bilgi", "info", self.aboutClicked, tip="Hakkında")
+        self._about.setObjectName("AboutBtn")
+        self._update_badge_ver = ""
 
         self._can_undo = False
         self._can_redo = False
@@ -364,7 +372,7 @@ class TopBar(QFrame):
         self.page_btn.setFixedHeight(btn_h)
 
         # Tüm QSS kurallarında yalnızca kontrollü tam sayı 'px' font boyutu kullanılır (çifte ölçeklenmeyi %100 önler)
-        self.setStyleSheet(
+        qss = (
             f"QFrame#TopBar QToolButton[barRole=\"action\"],"
             f"QFrame#TopBar QToolButton[barRole=\"tool\"] {{"
             f"  font-size: {font_px}px; padding: {pad_v}px {pad_h}px;"
@@ -376,6 +384,9 @@ class TopBar(QFrame):
             f"  min-width: {page_min_w}px; padding: 0 {page_pad_h}px; font-size: {page_font_px}px;"
             f"}}"
         )
+        if qss != self._last_qss:
+            self._last_qss = qss
+            self.setStyleSheet(qss)
 
         if need_icons:
             self._refresh_icons()
@@ -487,6 +498,9 @@ class TopBar(QFrame):
     def set_curtain(self, on: bool) -> None:
         self.curtain_btn.setChecked(bool(on))
 
+    def set_spotlight(self, on: bool) -> None:
+        self.spotlight_btn.setChecked(bool(on))
+
     def set_hl_color(self, hexc: str) -> None:
         """Fosforlu ikonunun alt çizgisi seçili fosforlu rengini gösterir."""
         self._hl_hex = hexc
@@ -501,3 +515,19 @@ class TopBar(QFrame):
         self._fit_width_mode = bool(width_mode)
         self._fit.setIcon(get_toggle_icon("fit_page" if width_mode else "fit_width",
                                           "#F8FAFC", "#FFFFFF", self._icon_px, dpr_of(self)))
+
+    def set_update_badge(self, available: bool, version: str = "") -> None:
+        """Yeni sürüm bulunduğunda Bilgi düğmesinde dikkat çekici ama dersi bölmeyen rozet gösterir."""
+        self._update_badge_ver = (version or "").strip() if available else ""
+        if available and self._update_badge_ver:
+            self._about.setText("Bilgi ●")
+            self._about.setToolTip("Yeni sürüm hazır: v%s — İncelemek için dokunun" % self._update_badge_ver)
+            self._about.setStyleSheet(
+                "QToolButton#AboutBtn { background-color: #0369A1; color: #FFFFFF; "
+                "border: 2px solid #38BDF8; border-radius: 8px; font-weight: 800; }"
+                "QToolButton#AboutBtn:hover { background-color: #0284C7; }"
+            )
+        else:
+            self._about.setText("Bilgi")
+            self._about.setToolTip("Hakkında")
+            self._about.setStyleSheet("")

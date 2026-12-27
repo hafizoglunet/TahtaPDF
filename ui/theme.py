@@ -49,10 +49,6 @@ QMainWindow {
     background-color: #CBD5E1;
 }
 
-QWidget {
-    font-family: "Segoe UI", "Noto Sans", "DejaVu Sans", "Liberation Sans", sans-serif;
-}
-
 /* ==================== ÜST ÖĞRETMEN ŞERİDİ ==================== */
 QFrame#TopBar {
     background-color: #0F172A;
@@ -393,10 +389,69 @@ QPushButton[drawerRole="act"] {
     border-radius: 8px; font-size: 13px; font-weight: 700; padding: 4px 8px;
 }
 QPushButton[drawerRole="act"]:pressed { background-color: #2563EB; }
+QPushButton[drawerRole="rotate"] {
+    background-color: #0E7490; color: #FFFFFF; border: 2px solid #38BDF8;
+    border-radius: 8px; font-size: 13px; font-weight: 800; padding: 4px 10px;
+}
+QPushButton[drawerRole="rotate"]:hover { background-color: #0891B2; border-color: #7DD3FC; }
+QPushButton[drawerRole="rotate"]:pressed { background-color: #155E75; }
 QPushButton[drawerRole="danger"] {
     background-color: #7F1D1D; color: #FFFFFF; border: 1px solid #DC2626;
     border-radius: 8px; font-size: 13px; font-weight: 700; padding: 4px 8px;
 }
+QMenu#DrawerRotateMenu {
+    background-color: #0F172A;
+    color: #F8FAFC;
+    border: 2px solid #38BDF8;
+    border-radius: 12px;
+    padding: 8px 6px;
+    font-size: 15px;
+    font-weight: 700;
+}
+QMenu#DrawerRotateMenu::item {
+    padding: 12px 22px;
+    margin: 2px 4px;
+    border-radius: 8px;
+    min-height: 26px;
+}
+QMenu#DrawerRotateMenu::item:selected {
+    background-color: #0284C7;
+    color: #FFFFFF;
+}
+QMenu#DrawerRotateMenu::separator {
+    height: 1px;
+    background: #334155;
+    margin: 6px 10px;
+}
+QFrame#UpdateBanner {
+    background-color: #0C4A6E;
+    border-bottom: 2px solid #38BDF8;
+}
+QLabel#UpdateBannerText {
+    color: #F0F9FF;
+    font-size: 13px;
+    font-weight: 700;
+}
+QPushButton#UpdateBannerAction {
+    background-color: #0284C7;
+    color: #FFFFFF;
+    border: 1px solid #7DD3FC;
+    border-radius: 7px;
+    padding: 5px 14px;
+    font-size: 13px;
+    font-weight: 800;
+}
+QPushButton#UpdateBannerAction:hover { background-color: #0369A1; }
+QPushButton#UpdateBannerClose {
+    background-color: #1E293B;
+    color: #E2E8F0;
+    border: 1px solid #475569;
+    border-radius: 7px;
+    padding: 5px 12px;
+    font-size: 13px;
+    font-weight: 700;
+}
+QPushButton#UpdateBannerClose:hover { background-color: #334155; }
 
 /* Bildirim ve diyalog düğmeleri */
 QLabel#Toast {

@@ -173,14 +173,13 @@ class EraserPopup(QFrame):
 
 
 class ViewPopup(QFrame):
-    """Sayfa Düzeni (Tek / 2 Sayfa Yan Yana + Kapak) + Akış + Sığdırma + Sıcak/Koyu Kağıt + Spot Işığı + Yer İmi."""
+    """Sayfa Düzeni (Tek / 2 Sayfa Yan Yana + Kapak) + Akış + Sığdırma + Sıcak/Koyu Kağıt + Yer İmi."""
     viewModeRequested = pyqtSignal(str)
     twoPageToggled = pyqtSignal(bool)
     coverModeToggled = pyqtSignal(bool)
     fitRequested = pyqtSignal(str)
     warmToggled = pyqtSignal(bool)
     darkPaperToggled = pyqtSignal(bool)
-    spotlightToggled = pyqtSignal(bool)
     bookmarkToggled = pyqtSignal()
 
     def __init__(self, parent: QWidget) -> None:
@@ -242,12 +241,9 @@ class ViewPopup(QFrame):
         eye_row.addWidget(self.dark_paper_btn, 1)
         v.addLayout(eye_row)
 
-        sub_geo = QLabel("Spot Işığı & Yer İmi", self)
+        sub_geo = QLabel("Sayfa Yer İmi", self)
         sub_geo.setObjectName("QuickSub")
         v.addWidget(sub_geo)
-        self.spotlight_btn = _card(self, "🔦 Spot Işığı (Fener)", True)
-        self.spotlight_btn.clicked.connect(lambda: self.spotlightToggled.emit(self.spotlight_btn.isChecked()))
-        v.addWidget(self.spotlight_btn)
 
         self.bookmark_btn = _card(self, "⭐ Bu Sayfayı Yıldızla (Yer İmi)", True)
         self.bookmark_btn.clicked.connect(lambda: self.bookmarkToggled.emit())
@@ -276,7 +272,6 @@ class ViewPopup(QFrame):
         self.page_btn.setChecked(fit_mode == "page")
         self.warm_btn.setChecked(bool(warm))
         self.dark_paper_btn.setChecked(bool(dark_paper))
-        self.spotlight_btn.setChecked(bool(spotlight_on))
         self.bookmark_btn.setChecked(bool(bookmarked))
         self.bookmark_btn.setText("★ Sayfa Yıldızlı (Kaldır)" if bookmarked else "⭐ Bu Sayfayı Yıldızla (Yer İmi)")
         self.adjustSize()
@@ -293,9 +288,8 @@ FOCUS_MODES = (
 
 
 class FocusModePopup(QFrame):
-    """Odakla ▾ ikinci dokunuşta açılan hızlı bölge seçim modu ve Spot Işığı kutusu."""
+    """Odakla ▾ ikinci dokunuşta açılan hızlı bölge seçim modu kutusu."""
     modeSelected = pyqtSignal(str)
-    spotlightToggled = pyqtSignal()
 
     def __init__(self, parent: QWidget) -> None:
         super().__init__(parent)
@@ -312,9 +306,6 @@ class FocusModePopup(QFrame):
             b.clicked.connect(lambda _c=False, k=key: self.set_mode(k, True))
             self.mode_btns[key] = b
             v.addWidget(b)
-        self.spotlight_btn = _card(self, "🔦 Spot Işığı (Fener)", True)
-        self.spotlight_btn.clicked.connect(lambda: (self.hide(), self.spotlightToggled.emit()))
-        v.addWidget(self.spotlight_btn)
         self.setFixedWidth(380)
         self.set_mode("ask", False)
         self.hide()
@@ -329,7 +320,6 @@ class FocusModePopup(QFrame):
 
     def open_for(self, key: str, spotlight_on: bool = False) -> None:
         self.set_mode(key, False)
-        self.spotlight_btn.setChecked(bool(spotlight_on))
         self.adjustSize()
         self.show()
         self.raise_()

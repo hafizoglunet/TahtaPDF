@@ -34,7 +34,7 @@ from core import APP_AUTHOR, APP_EMAIL, APP_REPO_URL, APP_VERSION, APP_WEBSITE  
 
 PKG = "tahtapdf"
 INSTALL = "/opt/tahtapdf"
-DEFAULT_VERSION = "1.3.3"
+DEFAULT_VERSION = "1.3.4"
 VERSION = (APP_VERSION or DEFAULT_VERSION).split("-")[0]
 TEXT_SUFFIXES = (".py", ".md", ".txt", ".desktop", ".svg", ".sh", ".cfg", ".json")
 
@@ -59,11 +59,11 @@ Keywords=pdf;tahta;sunum;etap;
 """)
 
 LAUNCHER = lf(f"""#!/bin/sh
-# TahtaPDF akıllı başlatıcı - Pardus ETAP 23 (GNOME / Mutter / Wayland / Xorg) tam bağımsız çalışma
+# TahtaPDF akıllı başlatıcı - Pardus ETAP 23 (GNOME / Mutter / Wayland / Xorg) tam bağımsız ve hızlı açılış
 VENDOR_QT="{INSTALL}/vendor_qt"
-export LD_LIBRARY_PATH="${{LD_LIBRARY_PATH:+$LD_LIBRARY_PATH:}}$VENDOR_QT/PyQt5/Qt5/lib:$VENDOR_QT/xcb_libs"
 
-if ! python3 -c "import PyQt5.QtWidgets" >/dev/null 2>&1; then
+if [ ! -d /usr/lib/python3/dist-packages/PyQt5 ]; then
+    export LD_LIBRARY_PATH="${{LD_LIBRARY_PATH:+$LD_LIBRARY_PATH:}}$VENDOR_QT/PyQt5/Qt5/lib:$VENDOR_QT/xcb_libs"
     export PYTHONPATH="$VENDOR_QT${{PYTHONPATH:+:$PYTHONPATH}}"
     export QT_PLUGIN_PATH="$VENDOR_QT/PyQt5/Qt5/plugins"
     export QT_QPA_PLATFORM_PLUGIN_PATH="$VENDOR_QT/PyQt5/Qt5/plugins/platforms"
@@ -92,6 +92,7 @@ DESKTOP_SRC="/usr/share/applications/tahtapdf.desktop"
 command -v update-desktop-database >/dev/null 2>&1 && update-desktop-database -q /usr/share/applications || true
 command -v update-mime-database >/dev/null 2>&1 && update-mime-database /usr/share/mime || true
 command -v gtk-update-icon-cache >/dev/null 2>&1 && gtk-update-icon-cache -q -t /usr/share/icons/hicolor || true
+command -v python3 >/dev/null 2>&1 && python3 -m compileall -q /opt/tahtapdf/main.py /opt/tahtapdf/core /opt/tahtapdf/ui >/dev/null 2>&1 || true
 
 if [ -f "$DESKTOP_SRC" ]; then
     # Yeni açılacak ETAP oturumları için /etc/skel/Masaüstü şablonu
@@ -156,6 +157,7 @@ exit 0
 POSTRM = lf("""#!/bin/sh
 set -e
 if [ "$1" = "remove" ] || [ "$1" = "purge" ] || [ -z "$1" ]; then
+    rm -rf /opt/tahtapdf/__pycache__ /opt/tahtapdf/core/__pycache__ /opt/tahtapdf/ui/__pycache__ 2>/dev/null || true
     rm -f "/etc/skel/Masaüstü/tahtapdf.desktop" "/etc/skel/Desktop/tahtapdf.desktop" 2>/dev/null || true
     for uhome in /home/*; do
         [ -d "$uhome" ] || continue
@@ -487,6 +489,7 @@ def build() -> str:
             },
         },
         "changelog": [
+            "v1.3.4: Sol Sayfalar paneline belirgin Döndür menüsü (Bu Sayfa / Seçili Sayfalar / Tüm Sayfalar, 90°/180°), döndürme sonrası en-boy oranı düzeltmesi ve açılışta günde 1 kez sıfır-kasma otomatik güncelleme kontrolü eklendi",
             "v1.3.3: Siyah açılış ekranını kaldıran karşılama ekranı, Dosya menüsü (Yazdır dahil), Geri/İleri, tam lazy OCR, arka plan N+1 ön-hazırlama, sunum kenar dokunuşuyla sayfa çevirme, Spot Işığı, ani kapanma kurtarma, sayfa yer imi, boş tahta, kırpma ve koyu kağıt modu eklendi",
             "v1.3.2: Üst şeride kompakt altlı üstlü +/- yakınlaştırma bloğu, hızlı açılış optimizasyonu ve sunum modunda taşınabilir mini kapsül eklendi",
             "v1.3.1: 2 Sayfa Yan Yana (Çift Sayfa / Kitap Görünümü) ve İlk Sayfa Tek Kapak (1 | 2-3) eşleme desteği eklendi",

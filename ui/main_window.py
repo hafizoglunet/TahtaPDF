@@ -9,10 +9,10 @@ import sys
 import threading
 from typing import Optional, Sequence, Tuple
 
-from PyQt5.QtCore import QPoint, QRect, QRectF, QSettings, Qt, QTimer, pyqtSignal
+from PyQt5.QtCore import QEvent, QObject, QPoint, QRect, QRectF, QSettings, Qt, QTimer, pyqtSignal
 from PyQt5.QtGui import QKeySequence
-from PyQt5.QtWidgets import (QFileDialog, QLabel, QMainWindow, QMessageBox, QPushButton, QShortcut,
-                             QVBoxLayout, QWidget)
+from PyQt5.QtWidgets import (QApplication, QFileDialog, QFrame, QHBoxLayout, QLabel, QMainWindow,
+                             QMessageBox, QPushButton, QShortcut, QVBoxLayout, QWidget)
 
 from core import APP_NAME, APP_VERSION
 from core.ink_store import (
@@ -47,6 +47,10 @@ PRINT_DIALOG_HOOK = None  # test kancası; None ise QPrintDialog açılır
 RECOVERY_PROMPT_HOOK = None  # test kancası: fn(file_path, rec_data) -> bool
 RECOVERY_DIR_OVERRIDE: Optional[str] = None
 RECOVERY_DEBOUNCE_MS = 10000
+AUTO_UPDATE_DELAY_MS = 3500
+AUTO_UPDATE_FETCH = None  # test kancası; None ise core.updater.fetch_json (timeout=3 sn)
+AUTO_UPDATE_SETTINGS_PATH: Optional[str] = None
+AUTO_UPDATE_TODAY_OVERRIDE: Optional[str] = None
 
 ERASER_SIZES = {"normal": 20.0, "wide": 44.0}
 _FIRST_RUN_SETTINGS_KEY = "first_run_setup_done"
@@ -116,8 +120,23 @@ class Toast(QLabel):
         self.move((p.width() - self.width()) // 2, p.height() - self.height() - 40)
 
 
+class _PopupHideWatcher(QObject):
+    """Pop-up gizlendiğinde global event filter durumunu senkronize eden hafif izleyici."""
+
+    def __init__(self, on_hide, parent: Optional[QObject] = None) -> None:
+        super().__init__(parent)
+        self._on_hide = on_hide
+
+    def eventFilter(self, obj, event) -> bool:  # noqa: N802
+        if event.type() == QEvent.Hide:
+            self._on_hide()
+        return False
+
+
 class MainWindow(QMainWindow):
-    def __init__(self) -> None:
+    autoUpdateFound = pyqtSignal(str, str, str)
+
+    def __init__(self, skip_welcome_refresh: bool = False) -> None:
         super().__init__()
         self._ready = False      # __init__ bitmeden resizeEvent/_ensure_pill çalışmasın
         self._ensuring = False   # _ensure_pill yeniden girişi (sonsuz resize döngüsü) koruması
@@ -134,6 +153,7 @@ class MainWindow(QMainWindow):
 
         central = QWidget(self)
         v = QVBoxLayout(central)
+        self._central_layout = v
         v.setContentsMargins(0, 0, 0, 0)
         v.setSpacing(0)
         self.top = TopBar(central)
@@ -167,6 +187,15 @@ class MainWindow(QMainWindow):
         self._file_popup = None
         self._spotlight = None
         self._whiteboard = None
+        self._update_banner: Optional[QFrame] = None
+        self._update_banner_lbl: Optional[QLabel] = None
+        self._pending_update: Optional[Tuple[str, str, str]] = None
+        self._update_banner_dismissed = False
+        self._auto_update_scheduled = False
+        self._auto_update_timer = QTimer(self)
+        self._auto_update_timer.setSingleShot(True)
+        self._auto_update_timer.timeout.connect(self._maybe_start_auto_update_check)
+        self.autoUpdateFound.connect(self._on_auto_update_found)
         self._detected_focus_target: Optional[dict] = None
         self.drawer.ink_painter = self._paint_thumb_ink
         self.recent = RecentStore()
@@ -214,20 +243,21 @@ class MainWindow(QMainWindow):
         t.openClicked.connect(self.open_dialog)
         t.saveClicked.connect(self.save)
         t.pagesClicked.connect(self.toggle_drawer)
-        t.prevClicked.connect(self.canvas.prev_page)
-        t.nextClicked.connect(self.canvas.next_page)
+        t.prevClicked.connect(lambda: (self.close_all_popups(), self.canvas.prev_page()))
+        t.nextClicked.connect(lambda: (self.close_all_popups(), self.canvas.next_page()))
         t.pageNumClicked.connect(lambda: self.open_numpad(self.top.page_btn))
         t.fitClicked.connect(lambda: self.toggle_view_popup(self.top._fit))
-        t.zoomInClicked.connect(self.canvas.zoom_in)
-        t.zoomOutClicked.connect(self.canvas.zoom_out)
-        t.twoPageClicked.connect(self.toggle_two_page)
+        t.zoomInClicked.connect(lambda: (self.close_all_popups(), self.canvas.zoom_in()))
+        t.zoomOutClicked.connect(lambda: (self.close_all_popups(), self.canvas.zoom_out()))
+        t.twoPageClicked.connect(lambda: (self.close_all_popups(), self.toggle_two_page()))
         t.curtainClicked.connect(self.toggle_curtain)
+        t.spotlightClicked.connect(self.toggle_spotlight)
         t.toolSelected.connect(lambda k: self.on_tool_tap(k, self.top._tools.get(k)))
         t.colorSelected.connect(self.set_color)
-        t.undoClicked.connect(self.undo)
-        t.redoClicked.connect(self.redo)
+        t.undoClicked.connect(lambda: (self.close_all_popups(), self.undo()))
+        t.redoClicked.connect(lambda: (self.close_all_popups(), self.redo()))
         t.focusClicked.connect(lambda: self.on_focus(self.top.focus_btn))
-        t.blankClicked.connect(self.add_blank_page)
+        t.blankClicked.connect(lambda: (self.close_all_popups(), self.add_blank_page()))
         t.whiteboardClicked.connect(self.toggle_whiteboard)
         t.presentClicked.connect(self.toggle_presentation)
         t.aboutClicked.connect(self._open_about_dialog)
@@ -250,7 +280,8 @@ class MainWindow(QMainWindow):
         d.closeRequested.connect(self.drawer.hide)
         d.deleteRequested.connect(self.delete_page)
         d.rotateRequested.connect(self.rotate_page)
-        d.moveRequested.connect(self.move_page)
+        d.rotatePagesRequested.connect(self.rotate_pages)
+        d.rotateAllRequested.connect(self.rotate_all_pages)
         d.deleteManyRequested.connect(self.delete_pages_many)
         d.blankRequested.connect(self.add_blank_page)
         d.pdfRequested.connect(self.add_pdf)
@@ -278,13 +309,101 @@ class MainWindow(QMainWindow):
         self._layout_overlays()
         self._sync()
         self._sync_cfg_ui()
-        self._update_welcome()
+        if not skip_welcome_refresh:
+            self._update_welcome()
         self._ready = True
+        self._app_filter_installed = False
+        self._popup_hide_watcher = _PopupHideWatcher(self._sync_popup_app_filter, self)
 
-    # ------------------------------------------------------------ gecikmeli (lazy) üst katmanlar
+    # ------------------------------------------------------------ gecikmeli (lazy) üst katmanlar & güncelleme
+    def showEvent(self, e) -> None:  # noqa: N802
+        super().showEvent(e)
+        if not self._auto_update_scheduled and AUTO_UPDATE_DELAY_MS >= 0:
+            self._auto_update_scheduled = True
+            self._auto_update_timer.start(int(AUTO_UPDATE_DELAY_MS))
+
+    def _maybe_start_auto_update_check(self) -> bool:
+        """Açılıştan 3500 ms sonra günde en fazla 1 kez arka planda sessiz güncelleme kontrolü başlatır."""
+        from core.updater import AUTO_UPDATE_TIMEOUT_S, check_update_silent, claim_daily_update_check
+        if not claim_daily_update_check(
+            settings_path=AUTO_UPDATE_SETTINGS_PATH,
+            today=AUTO_UPDATE_TODAY_OVERRIDE,
+        ):
+            return False
+        fetch_fn = AUTO_UPDATE_FETCH
+
+        def _work() -> None:
+            info = check_update_silent(APP_VERSION, fetch=fetch_fn, timeout=AUTO_UPDATE_TIMEOUT_S)
+            if not info:
+                return
+            try:
+                self.autoUpdateFound.emit(
+                    str(info.get("version") or ""),
+                    str(info.get("url") or ""),
+                    str(info.get("note") or ""),
+                )
+            except RuntimeError:
+                pass
+
+        threading.Thread(target=_work, daemon=True).start()
+        return True
+
+    def _ensure_update_banner(self) -> QFrame:
+        if self._update_banner is None:
+            bar = QFrame(self.centralWidget())
+            bar.setObjectName("UpdateBanner")
+            bar.setFocusPolicy(Qt.NoFocus)
+            bar.setFixedHeight(40)
+            hl = QHBoxLayout(bar)
+            hl.setContentsMargins(14, 4, 10, 4)
+            hl.setSpacing(10)
+            lbl = QLabel("", bar)
+            lbl.setObjectName("UpdateBannerText")
+            lbl.setFocusPolicy(Qt.NoFocus)
+            hl.addWidget(lbl, 1)
+            act_btn = QPushButton("İncele", bar)
+            act_btn.setObjectName("UpdateBannerAction")
+            act_btn.setFocusPolicy(Qt.NoFocus)
+            act_btn.clicked.connect(self._open_about_dialog)
+            close_btn = QPushButton("Kapat", bar)
+            close_btn.setObjectName("UpdateBannerClose")
+            close_btn.setFocusPolicy(Qt.NoFocus)
+            close_btn.clicked.connect(self._dismiss_update_banner)
+            hl.addWidget(act_btn)
+            hl.addWidget(close_btn)
+            self._central_layout.insertWidget(1, bar)
+            self._update_banner = bar
+            self._update_banner_lbl = lbl
+        return self._update_banner
+
+    def _on_auto_update_found(self, version: str, url: str, note: str) -> None:
+        ver = (version or "").strip()
+        if not ver:
+            return
+        self._pending_update = (ver, (url or "").strip(), (note or "").strip())
+        self.top.set_update_badge(True, ver)
+        bar = self._ensure_update_banner()
+        if self._update_banner_lbl is not None:
+            self._update_banner_lbl.setText("Yeni sürüm hazır: v%s" % ver)
+        if not self.presenting and not self._update_banner_dismissed:
+            bar.show()
+
+    def _dismiss_update_banner(self) -> None:
+        self._update_banner_dismissed = True
+        if self._update_banner is not None:
+            self._update_banner.hide()
+
     def _open_about_dialog(self) -> None:
+        self.close_all_popups()
         from ui.dialogs import AboutDialog
-        AboutDialog(self).exec_()
+        dlg = AboutDialog(self)
+        if self._pending_update is not None:
+            ver, url, note = self._pending_update
+            msg = "Yeni sürüm var: v%s  —  %s" % (ver, url)
+            if note:
+                msg = "%s\n%s" % (msg, note)
+            dlg._show_update("new", msg, url)
+        dlg.exec_()
 
     @property
     def pill(self):
@@ -324,6 +443,7 @@ class MainWindow(QMainWindow):
             from ui.pen_popup import PenSettingsPopup
             pp = PenSettingsPopup(self.stage)
             pp.changed.connect(self._pen_cfg_changed)
+            pp.installEventFilter(self._popup_hide_watcher)
             self._pen_popup = pp
         return self._pen_popup
 
@@ -335,6 +455,7 @@ class MainWindow(QMainWindow):
             np.page_selected.connect(self.canvas.go_to)
             np.view_mode_selected.connect(self._view_mode_requested)
             np.two_page_toggled.connect(self.set_two_page)
+            np.installEventFilter(self._popup_hide_watcher)
             self._numpad = np
         return self._numpad
 
@@ -372,6 +493,7 @@ class MainWindow(QMainWindow):
             ep = EraserPopup(self.stage)
             ep.sizeChanged.connect(self._eraser_size_changed)
             ep.clearPageRequested.connect(self.clear_page)
+            ep.installEventFilter(self._popup_hide_watcher)
             self._eraser_popup = ep
         return self._eraser_popup
 
@@ -385,6 +507,7 @@ class MainWindow(QMainWindow):
             fp.saveAsRequested.connect(self.save_as_dialog)
             fp.printRequested.connect(self.print_document)
             fp.recentSelected.connect(self.open_file)
+            fp.installEventFilter(self._popup_hide_watcher)
             self._file_popup = fp
         return self._file_popup
 
@@ -392,7 +515,7 @@ class MainWindow(QMainWindow):
     def spotlight(self):
         if self._spotlight is None:
             from ui.spotlight_overlay import SpotlightOverlay
-            sp = SpotlightOverlay(self.stage)
+            sp = SpotlightOverlay(self.stage, snapshot_provider=self.canvas.grab)
             sp.closed.connect(self._on_spotlight_closed)
             sp.relayout()
             self._spotlight = sp
@@ -419,8 +542,8 @@ class MainWindow(QMainWindow):
             vp.fitRequested.connect(self._fit_requested)
             vp.warmToggled.connect(self._warm_toggled)
             vp.darkPaperToggled.connect(self._dark_paper_toggled)
-            vp.spotlightToggled.connect(self.toggle_spotlight)
             vp.bookmarkToggled.connect(self.toggle_bookmark)
+            vp.installEventFilter(self._popup_hide_watcher)
             self._view_popup = vp
         return self._view_popup
 
@@ -430,7 +553,7 @@ class MainWindow(QMainWindow):
             from ui.quick_popups import FocusModePopup
             fp = FocusModePopup(self.stage)
             fp.modeSelected.connect(self._focus_mode_selected)
-            fp.spotlightToggled.connect(self.toggle_spotlight)
+            fp.installEventFilter(self._popup_hide_watcher)
             self._focus_popup = fp
         return self._focus_popup
 
@@ -534,11 +657,88 @@ class MainWindow(QMainWindow):
                 return
         self.set_tool(tool)
 
-    def _hide_popups(self) -> None:
-        for pp in (self._pen_popup, self._eraser_popup, self._view_popup, self._focus_popup, self._file_popup):
-            if pp is not None:
+    def _all_popups(self) -> tuple:
+        return (
+            self._pen_popup,
+            self._eraser_popup,
+            self._view_popup,
+            self._focus_popup,
+            self._file_popup,
+            self._numpad,
+        )
+
+    def open_popup_count(self) -> int:
+        return sum(1 for pp in self._all_popups() if pp is not None and pp.isVisible())
+
+    def _sync_popup_app_filter(self) -> None:
+        want = self.open_popup_count() > 0
+        if want == self._app_filter_installed:
+            return
+        _app = QApplication.instance()
+        if _app is None:
+            return
+        if want:
+            _app.installEventFilter(self)
+            self._app_filter_installed = True
+        else:
+            _app.removeEventFilter(self)
+            self._app_filter_installed = False
+
+    def close_all_popups(self, except_widget: Optional[QWidget] = None, cancel_selection: bool = False) -> int:
+        """Tek-açık-menü yöneticisi: except_widget dışındaki tüm açık pop-up panelleri anında kapatır."""
+        closed = 0
+        for pp in self._all_popups():
+            if pp is not None and pp is not except_widget and pp.isVisible():
                 pp.hide()
-        self._cancel_selection()
+                closed += 1
+        if cancel_selection:
+            self._cancel_selection()
+        self._sync_popup_app_filter()
+        return closed
+
+    def _hide_popups(self) -> None:
+        self.close_all_popups(cancel_selection=True)
+
+    def _is_popup_toggle_widget(self, w: Optional[QWidget]) -> bool:
+        if w is None:
+            return False
+        toggles = [
+            self.top.file_btn,
+            self.top._fit,
+            self.top.page_btn,
+            self.top.focus_btn,
+            self.top._tools.get("pen"),
+            self.top._tools.get("hl"),
+            self.top._tools.get("eraser"),
+        ]
+        if self._pill is not None:
+            toggles.extend([
+                getattr(self._pill, "page_btn", None),
+                getattr(self._pill, "focus_btn", None),
+                getattr(self._pill, "_tools", {}).get("pen"),
+                getattr(self._pill, "_tools", {}).get("hl"),
+                getattr(self._pill, "_tools", {}).get("eraser"),
+            ])
+        for btn in toggles:
+            if btn is not None and (w is btn or btn.isAncestorOf(w)):
+                return True
+        return False
+
+    def eventFilter(self, obj, event) -> bool:  # noqa: N802
+        etype = event.type()
+        if etype != QEvent.MouseButtonPress and etype != QEvent.TouchBegin:
+            return False
+        if self.open_popup_count() <= 0:
+            self._sync_popup_app_filter()
+            return False
+        if self.isVisible() and isinstance(obj, QWidget):
+            if obj is self or self.isAncestorOf(obj):
+                for pp in self._all_popups():
+                    if pp is not None and pp.isVisible() and (obj is pp or pp.isAncestorOf(obj)):
+                        return False
+                if not self._is_popup_toggle_widget(obj):
+                    self.close_all_popups()
+        return False
 
     def _cancel_selection(self) -> None:
         if self._selection_bar is not None:
@@ -562,15 +762,14 @@ class MainWindow(QMainWindow):
         y = max(my, min(y, max(my, st.height() - h - my)))
         pp.move(x, y)
         pp.raise_()
+        self._sync_popup_app_filter()
 
     def toggle_pen_popup(self, mode: str, anchor) -> None:
         pp = self.pen_popup
         if pp.is_open_for(mode):
             pp.hide()
             return
-        for other in (self._eraser_popup, self._view_popup, self._focus_popup, self._file_popup):
-            if other is not None:
-                other.hide()
+        self.close_all_popups(except_widget=pp)
         cfg = self.canvas.pen_cfg if mode == "pen" else self.canvas.hl_cfg
         pp.open_for(mode, cfg)
         self._place_popup(pp, anchor)
@@ -580,9 +779,7 @@ class MainWindow(QMainWindow):
         if pp.isVisible():
             pp.hide()
             return
-        for other in (self._pen_popup, self._view_popup, self._focus_popup):
-            if other is not None:
-                other.hide()
+        self.close_all_popups(except_widget=pp)
         pp.open_for(self._eraser_key())
         self._place_popup(pp, anchor)
 
@@ -591,9 +788,7 @@ class MainWindow(QMainWindow):
         if pp.isVisible():
             pp.hide()
             return
-        for other in (self._pen_popup, self._eraser_popup, self._view_popup, self._focus_popup):
-            if other is not None:
-                other.hide()
+        self.close_all_popups(except_widget=pp)
         pp.open_for(self.engine.is_open, self.recent.list())
         self._place_popup(pp, anchor)
 
@@ -626,9 +821,7 @@ class MainWindow(QMainWindow):
         if pp.isVisible():
             pp.hide()
             return
-        for other in (self._pen_popup, self._eraser_popup, self._focus_popup, self._file_popup):
-            if other is not None:
-                other.hide()
+        self.close_all_popups(except_widget=pp)
         pp.open_for(
             self.canvas.fit_mode,
             self.canvas.warm_paper,
@@ -644,9 +837,7 @@ class MainWindow(QMainWindow):
         if pp.isVisible():
             pp.hide()
             return
-        for other in (self._pen_popup, self._eraser_popup, self._view_popup, self._file_popup):
-            if other is not None:
-                other.hide()
+        self.close_all_popups(except_widget=pp)
         spot_on = bool(self._spotlight is not None and self._spotlight.isVisible())
         pp.open_for(self.focus_action_mode, spotlight_on=spot_on)
         self._place_popup(pp, anchor)
@@ -752,7 +943,9 @@ class MainWindow(QMainWindow):
         self.toast.show_text("Koyu Kağıt (Ters Renk) açıldı" if on else "Koyu Kağıt kapatıldı", 1600)
 
     def toggle_spotlight(self, on: Optional[bool] = None) -> bool:
+        self.close_all_popups()
         if on is False and self._spotlight is None:
+            self.top.set_spotlight(False)
             return False
         sp = self.spotlight
         flag = (not sp.isVisible()) if on is None else bool(on)
@@ -762,13 +955,11 @@ class MainWindow(QMainWindow):
             self._raise_overlays()
         else:
             sp.close_spotlight()
-        self._reopen_view_popup_if_visible()
+        self.top.set_spotlight(flag)
         return flag
 
     def _on_spotlight_closed(self) -> None:
-        self._reopen_view_popup_if_visible()
-        if self._focus_popup is not None and self._focus_popup.isVisible():
-            self._focus_popup.spotlight_btn.setChecked(False)
+        self.top.set_spotlight(False)
 
     def toggle_bookmark(self, page_idx: Optional[int] = None) -> bool:
         if not self.engine.is_open or not self.engine.file_path:
@@ -784,6 +975,7 @@ class MainWindow(QMainWindow):
         return added
 
     def toggle_whiteboard(self) -> bool:
+        self.close_all_popups()
         wb = self.whiteboard
         if wb.isVisible():
             wb.close_board()
@@ -798,6 +990,7 @@ class MainWindow(QMainWindow):
         self.top.set_whiteboard(False)
 
     def toggle_curtain(self) -> None:
+        self.close_all_popups()
         self.curtain.toggle()
         self._on_curtain_geometry_updated()
         self._sync_curtain()
@@ -838,18 +1031,18 @@ class MainWindow(QMainWindow):
     def set_tool(self, tool: str) -> None:
         if tool == "focus" and self.canvas.focus_active:
             return
+        keep_pp = None
         if (
             self._pen_popup is not None
             and self._pen_popup.isVisible()
-            and {"pen": "pen", "hl": "highlighter"}.get(tool) != self._pen_popup.mode
+            and {"pen": "pen", "hl": "highlighter"}.get(tool) == self._pen_popup.mode
         ):
-            self._pen_popup.hide()
-        if tool != "eraser" and self._eraser_popup is not None:
-            self._eraser_popup.hide()
-        if tool != "focus":
-            if self._focus_popup is not None:
-                self._focus_popup.hide()
-            self._cancel_selection()
+            keep_pp = self._pen_popup
+        elif tool == "eraser" and self._eraser_popup is not None and self._eraser_popup.isVisible():
+            keep_pp = self._eraser_popup
+        elif tool == "focus" and self._focus_popup is not None and self._focus_popup.isVisible():
+            keep_pp = self._focus_popup
+        self.close_all_popups(except_widget=keep_pp, cancel_selection=(tool != "focus"))
         self.tool = tool
         self.canvas.tool = tool
         self.canvas.update()
@@ -858,8 +1051,10 @@ class MainWindow(QMainWindow):
     def set_color(self, key: str) -> None:
         self.canvas.pen_cfg["color"] = self.extra_pen_color if key == "black" else PEN_COLORS[key][0]
         _save_pen_cfg("pen", self.canvas.pen_cfg)
-        if self._pen_popup is not None and self._pen_popup.is_open_for("pen"):
-            self._pen_popup.open_for("pen", self.canvas.pen_cfg)
+        keep_pen = self._pen_popup if (self._pen_popup is not None and self._pen_popup.is_open_for("pen")) else None
+        self.close_all_popups(except_widget=keep_pen)
+        if keep_pen is not None:
+            keep_pen.open_for("pen", self.canvas.pen_cfg)
         self.set_tool("pen")
 
     def on_focus(self, anchor: Optional[QWidget] = None) -> None:
@@ -1321,17 +1516,12 @@ class MainWindow(QMainWindow):
             self.canvas.prev_page()
 
     def on_escape(self) -> None:
-        if any(
-            pp is not None and pp.isVisible()
-            for pp in (self._pen_popup, self._eraser_popup, self._view_popup, self._focus_popup, self._file_popup, self._selection_bar)
-        ):
-            self._hide_popups()
+        if self.open_popup_count() > 0 or (self._selection_bar is not None and self._selection_bar.isVisible()):
+            self.close_all_popups(cancel_selection=True)
         elif self._whiteboard is not None and self._whiteboard.isVisible():
             self._whiteboard.close_board()
         elif self._spotlight is not None and self._spotlight.isVisible():
             self._spotlight.close_spotlight()
-        elif self._numpad is not None and self._numpad.isVisible():
-            self._numpad.close()
         elif self.drawer.isVisible():
             self.drawer.hide()
         elif self.canvas.focus_active:
@@ -1345,6 +1535,10 @@ class MainWindow(QMainWindow):
     def open_numpad(self, anchor: QWidget) -> None:
         if not self.engine.is_open:
             return
+        if self._numpad is not None and self._numpad.isVisible():
+            self._numpad.hide()
+            return
+        self.close_all_popups(except_widget=self._numpad)
         self.numpad.open_for_widget(
             anchor,
             self.canvas.page + 1,
@@ -1353,6 +1547,7 @@ class MainWindow(QMainWindow):
             self.canvas.two_page,
         )
         self.numpad.raise_()
+        self._sync_popup_app_filter()
 
     def _max_drawer_width(self) -> int:
         total_w = self.splitter.width() if self.splitter.width() > 200 else self.width()
@@ -1406,41 +1601,40 @@ class MainWindow(QMainWindow):
     def _on_drawer_shown(self) -> None:
         max_dw = self._update_drawer_constraints()
         target = max(DRAWER_MIN_W, min(max_dw, self._drawer_width))
-        total_w = self.splitter.width() if self.splitter.width() > 200 else self.width()
-        rem = max(320, total_w - target - SPLITTER_HANDLE_W)
-        self._restoring_drawer = True
-        try:
-            self.splitter.setSizes([target, rem])
-        finally:
-            self._restoring_drawer = False
-        if self.engine.is_open:
-            self.canvas._settle.stop()
-            if self.canvas.fit_mode != "custom" and not self.canvas.focus_active:
-                self.canvas._apply_fit(align_page=self.canvas.page, preserve_scroll=True)
-            self.canvas._refresh()
+        old_cw = self.canvas.width()
+        if abs(self.drawer.width() - target) > 2:
+            total_w = self.splitter.width() if self.splitter.width() > 200 else self.width()
+            rem = max(320, total_w - target - SPLITTER_HANDLE_W)
+            self._restoring_drawer = True
+            try:
+                self.splitter.setSizes([target, rem])
+            finally:
+                self._restoring_drawer = False
+        if self.engine.is_open and self.canvas.width() == old_cw:
+            self.canvas.schedule_fit_refresh(preserve_scroll=True)
 
     def _on_drawer_hidden(self) -> None:
         if getattr(self, "_ready", False) and self.engine.is_open:
+            self._canvas_w_at_drawer_hide = self.canvas.width()
             QTimer.singleShot(0, self._refit_after_drawer_hide)
 
     def _refit_after_drawer_hide(self) -> None:
-        if self.engine.is_open:
-            self.canvas._settle.stop()
-            if self.canvas.fit_mode != "custom" and not self.canvas.focus_active:
-                self.canvas._apply_fit(align_page=self.canvas.page, preserve_scroll=True)
-            self.canvas._refresh()
+        if self.engine.is_open and self.canvas.width() == getattr(self, "_canvas_w_at_drawer_hide", -1):
+            self.canvas.schedule_fit_refresh(preserve_scroll=True)
 
     def toggle_drawer(self) -> None:
+        self.close_all_popups()
         if not self.engine.is_open:
             return
         if self.drawer.isVisible():
             self.drawer.hide()
         else:
-            self.drawer.refresh(self.canvas.page)
+            self.drawer.sync_or_refresh(self.canvas.page)
             self.drawer.show()
 
     # ------------------------------------------------------------ sunum modu (Faz 2)
     def toggle_presentation(self) -> None:
+        self.close_all_popups()
         if self.presenting:
             self.exit_presentation()
         else:
@@ -1456,6 +1650,8 @@ class MainWindow(QMainWindow):
             self.drawer.hide()
         self._was_maximized = self.isMaximized() or not self.isFullScreen()
         self.top.hide()
+        if self._update_banner is not None:
+            self._update_banner.hide()
         self.showFullScreen()
         self.canvas.edge_tap_nav = True
         self.canvas.set_view_mode("single")    # F5 sunumda yatay slaytlar için otomatik Tek Sayfa görünümü
@@ -1525,6 +1721,8 @@ class MainWindow(QMainWindow):
         self.canvas.edge_tap_nav = False
         self.pill.hide()
         self.top.show()
+        if self._update_banner is not None and self._pending_update is not None and not self._update_banner_dismissed:
+            self._update_banner.show()
         if self._was_maximized:
             self.showMaximized()
         else:
@@ -1839,17 +2037,44 @@ class MainWindow(QMainWindow):
         self._structure_done(min(idx[0], self.engine.page_count - 1))
         self.toast.show_text("%d sayfa silindi" % len(idx))
 
-    def rotate_page(self, i: int, deg: int) -> None:
-        sz = self.engine.get_page_size(i)
-        w, h = sz.width(), sz.height()
-        self.engine.rotate_page(i, deg)
-        self.ink.on_rotate(i, deg, w, h)
-        self._structure_done(i)
+    def _finish_rotate(self, indices: Sequence[int], deg: int, stay_page: int, all_pages: bool = False) -> None:
+        if not self.engine.is_open:
+            return
+        valid = sorted({int(i) for i in indices if 0 <= int(i) < self.engine.page_count})
+        if not valid:
+            return
+        old_sizes = {}
+        for pg in valid:
+            if self.ink.strokes(pg) or self.ink.patches_on(pg):
+                sz = self.engine.get_page_size(pg)
+                old_sizes[pg] = (sz.width(), sz.height())
+        if all_pages:
+            self.engine.rotate_all_pages(deg)
+        else:
+            self.engine.rotate_pages(valid, deg)
+        for pg, (w, h) in old_sizes.items():
+            self.ink.on_rotate(pg, deg, w, h)
+        self.canvas.reload(stay_page)
+        self.drawer.invalidate_thumbs(None if all_pages else valid)
+        self._sync()
+        self._update_title()
+        if all_pages:
+            self.toast.show_text("Tüm sayfalar (%d) döndürüldü" % len(valid), 2000)
+        elif len(valid) > 1:
+            self.toast.show_text("%d sayfa döndürüldü" % len(valid), 2000)
+        else:
+            self.toast.show_text("Sayfa %d döndürüldü" % (valid[0] + 1), 1800)
 
-    def move_page(self, i: int, dst: int) -> None:
-        if self.engine.move_page(i, dst):
-            self.ink.on_move(i, dst)
-            self._structure_done(dst)
+    def rotate_page(self, i: int, deg: int) -> None:
+        self._finish_rotate([i], deg, stay_page=i, all_pages=False)
+
+    def rotate_pages(self, indices: list, deg: int) -> None:
+        self._finish_rotate(indices, deg, stay_page=self.canvas.page, all_pages=False)
+
+    def rotate_all_pages(self, deg: int) -> None:
+        if not self.engine.is_open or self.engine.page_count <= 0:
+            return
+        self._finish_rotate(range(self.engine.page_count), deg, stay_page=self.canvas.page, all_pages=True)
 
     # ------------------------------------------------------------ sürükle-bırak / kapanış
     def dragEnterEvent(self, e) -> None:  # noqa: N802
@@ -1885,6 +2110,12 @@ class MainWindow(QMainWindow):
 
     def closeEvent(self, e) -> None:  # noqa: N802
         if self._confirm_unsaved():
+            if getattr(self, "_app_filter_installed", False):
+                _app = QApplication.instance()
+                if _app is not None:
+                    _app.removeEventFilter(self)
+                self._app_filter_installed = False
+            self._auto_update_timer.stop()
             self._page_mem_timer.stop()
             self.recent.flush()
             self._clear_recovery(self.engine.file_path)
